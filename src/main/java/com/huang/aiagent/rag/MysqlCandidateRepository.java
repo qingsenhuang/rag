@@ -1,0 +1,344 @@
+package com.huang.aiagent.rag;
+
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.document.Document;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * MySQL 候选人结构化表仓储
+ * 作为混合检索的二级数据源：PGVector 向量检索未命中时，按关键词匹配 candidate_info 表
+ */
+@Component
+@Slf4j
+public class MysqlCandidateRepository {
+
+    /**
+     * 关键词检索时忽略的常见二字停用词，避免"我的""喜欢"之类词误命中
+     */
+    private static final Set<String> STOP_TOKENS = Set.of(
+            "我的", "我是", "喜欢", "希望", "对方", "一个", "什么", "怎么", "可以", "能够",
+            "想要", "比较", "一起", "有点", "不要", "就是", "这样", "那样", "觉得", "如果",
+            "或者", "还有", "但是", "也是", "是否", "有没", "没有", "适合", "推荐", "帮我"
+    );
+
+    private final HikariDataSource dataSource;
+    private final JdbcTemplate jdbcTemplate;
+    private final LoveAppDocumentLoader documentLoader;
+
+    /**
+     * 初始化是否成功；失败时不阻塞应用启动，只是跳过 MySQL 降级
+     */
+    private volatile boolean ready = false;
+
+    public MysqlCandidateRepository(@Value("${app.mysql.url}") String url,
+                                    @Value("${app.mysql.username}") String username,
+                                    @Value("${app.mysql.password}") String password,
+                                    LoveAppDocumentLoader documentLoader) {
+        this.documentLoader = documentLoader;
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(url);
+        config.setUsername(username);
+        config.setPassword(password);
+        config.setDriverClassName("com.mysql.cj.jdbc.Driver");
+        config.setPoolName("mysql-candidate-pool");
+        // 连接失败时不立即让应用启动失败，延迟到首次查询时再报错
+        config.setInitializationFailTimeout(-1);
+        this.dataSource = new HikariDataSource(config);
+        this.jdbcTemplate = new JdbcTemplate(dataSource);
+    }
+
+    @PostConstruct
+    public void init() {
+        try {
+            ensureTable();
+            ensureGenderColumn();
+            seedIfEmpty();
+            syncMissingGender();
+            ready = true;
+            log.info("MySQL candidate_info 初始化完成，候选资料共 {} 条", count());
+        } catch (Exception e) {
+            ready = false;
+            log.error("MySQL candidate_info 初始化失败，混合检索降级将跳过 MySQL: {}", e.getMessage(), e);
+        }
+    }
+
+    @PreDestroy
+    public void destroy() {
+        if (dataSource != null) {
+            dataSource.close();
+        }
+    }
+
+    /**
+     * 按关键词匹配候选人，返回可作为 RAG 上下文的 Document 列表
+     */
+    public List<Document> searchByKeyword(String query, int limit) {
+        if (!ready || query == null || query.isBlank()) {
+            return List.of();
+        }
+        List<String> tokens = extractTokens(query);
+        if (tokens.isEmpty()) {
+            return List.of();
+        }
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList("SELECT * FROM candidate_info");
+            List<ScoredCandidate> scored = new ArrayList<>();
+            for (Map<String, Object> row : rows) {
+                int score = scoreRow(row, tokens);
+                if (score > 0) {
+                    scored.add(new ScoredCandidate(row, score));
+                }
+            }
+            if (scored.isEmpty()) {
+                log.info("MySQL 关键词检索未命中，关键词: {}", tokens);
+                return List.of();
+            }
+            scored.sort(Comparator.comparingInt(ScoredCandidate::score).reversed());
+            log.info("MySQL 关键词检索命中 {} 条，关键词: {}，最高分: {}",
+                    scored.size(), tokens, scored.get(0).score());
+            return scored.stream()
+                    .limit(limit)
+                    .map(scoredCandidate -> toDocument(scoredCandidate.row(), scoredCandidate.score()))
+                    .toList();
+        } catch (Exception e) {
+            log.warn("MySQL 关键词检索失败，跳过该数据源: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private void ensureTable() {
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS candidate_info (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    name VARCHAR(50) NOT NULL,
+                    gender VARCHAR(10) COMMENT '性别',
+                    age INT,
+                    constellation VARCHAR(50),
+                    occupation VARCHAR(100),
+                    education VARCHAR(50),
+                    height VARCHAR(30),
+                    personality TEXT,
+                    hobbies TEXT,
+                    schedule TEXT,
+                    diet TEXT,
+                    love_view TEXT,
+                    ideal_type TEXT,
+                    source_file VARCHAR(200),
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """);
+    }
+
+    /**
+     * 表为空时，从 classpath:document/*.md 解析候选人资料并写入
+     */
+    private void seedIfEmpty() {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM candidate_info", Integer.class);
+        if (count != null && count > 0) {
+            log.info("MySQL candidate_info 已有 {} 条数据，跳过初始化", count);
+            return;
+        }
+        List<Document> documents = documentLoader.loadMarkdowns();
+        int inserted = 0;
+        for (Document document : documents) {
+            Map<String, String> fields = parseFields(document.getText());
+            String name = fields.get("姓名");
+            if (name == null || name.isBlank()) {
+                // MarkdownDocumentReader 按 ## 切片，每片应含"姓名"字段；不含标题的碎片跳过
+                continue;
+            }
+            if (existsByName(name)) {
+                continue;
+            }
+            Integer age = parseAge(fields.get("年龄"));
+            String sourceFile = String.valueOf(document.getMetadata().getOrDefault("filename", ""));
+            jdbcTemplate.update("""
+                            INSERT INTO candidate_info
+                                (name, gender, age, constellation, occupation, education, height,
+                                 personality, hobbies, schedule, diet, love_view, ideal_type, source_file)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                    name, fields.get("性别"), age, fields.get("星座"), fields.get("职业"), fields.get("学历"),
+                    fields.get("身高"), fields.get("性格"), fields.get("爱好"), fields.get("作息"),
+                    fields.get("饮食偏好"), fields.get("感情观"), fields.get("理想型描述"), sourceFile);
+            inserted++;
+        }
+        log.info("MySQL candidate_info 初始化写入 {} 条候选资料", inserted);
+    }
+
+    /**
+     * 兼容已有旧表：旧版 candidate_info 没有 gender 字段，启动时自动 ALTER 补列
+     */
+    private void ensureGenderColumn() {
+        Integer exists = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = DATABASE()
+                  AND table_name = 'candidate_info'
+                  AND column_name = 'gender'
+                """, Integer.class);
+        if (exists == null || exists == 0) {
+            jdbcTemplate.execute("ALTER TABLE candidate_info ADD COLUMN gender VARCHAR(10) COMMENT '性别' AFTER name");
+            log.info("MySQL candidate_info 已补充 gender 字段");
+        }
+    }
+
+    /**
+     * 已有数据但 gender 为空时，用 Markdown 文档里的性别回填
+     */
+    private void syncMissingGender() {
+        List<String> names = jdbcTemplate.queryForList(
+                "SELECT name FROM candidate_info WHERE gender IS NULL OR gender = ''", String.class);
+        if (names.isEmpty()) {
+            return;
+        }
+        Map<String, String> genderByName = new HashMap<>();
+        for (Document document : documentLoader.loadMarkdowns()) {
+            Map<String, String> fields = parseFields(document.getText());
+            String name = fields.get("姓名");
+            String gender = fields.get("性别");
+            if (name != null && !name.isBlank() && gender != null && !gender.isBlank()) {
+                genderByName.putIfAbsent(name, gender);
+            }
+        }
+        int updated = 0;
+        for (String name : names) {
+            String gender = genderByName.get(name);
+            if (gender != null) {
+                updated += jdbcTemplate.update("UPDATE candidate_info SET gender = ? WHERE name = ?", gender, name);
+            }
+        }
+        log.info("MySQL candidate_info 回填 gender 字段 {} 条", updated);
+    }
+
+    private boolean existsByName(String name) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM candidate_info WHERE name = ?", Integer.class, name);
+        return count != null && count > 0;
+    }
+
+    private int count() {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM candidate_info", Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    private Map<String, String> parseFields(String content) {
+        Map<String, String> fields = new HashMap<>();
+        if (content == null) {
+            return fields;
+        }
+        for (String line : content.split("\\R")) {
+            String stripped = line.strip();
+            int index = stripped.indexOf('：');
+            if (index < 0) {
+                index = stripped.indexOf(':');
+            }
+            if (index <= 0) {
+                continue;
+            }
+            String key = stripped.substring(0, index).strip();
+            String value = stripped.substring(index + 1).strip();
+            if (!key.isEmpty() && !value.isEmpty()) {
+                fields.put(key, value);
+            }
+        }
+        return fields;
+    }
+
+    private Integer parseAge(String value) {
+        if (value == null) {
+            return null;
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("\\d+").matcher(value);
+        return matcher.find() ? Integer.parseInt(matcher.group()) : null;
+    }
+
+    /**
+     * 中文按二字滑窗切词 + 英文/数字整词，过滤停用词与重复项
+     */
+    private List<String> extractTokens(String query) {
+        String cleaned = query.replaceAll("[\\p{Punct}，。！？；：、“”‘’（）【】《》\\s]+", " ");
+        Set<String> tokens = new LinkedHashSet<>();
+        for (String segment : cleaned.split("\\s+")) {
+            if (segment.isEmpty()) {
+                continue;
+            }
+            if (segment.matches(".*[\\u4e00-\\u9fa5].*")) {
+                for (int i = 0; i + 2 <= segment.length(); i++) {
+                    String bigram = segment.substring(i, i + 2);
+                    if (!STOP_TOKENS.contains(bigram) && bigram.matches("[\\u4e00-\\u9fa5]{2}")) {
+                        tokens.add(bigram);
+                    }
+                }
+            } else if (segment.length() >= 2) {
+                tokens.add(segment.toLowerCase());
+            }
+        }
+        return new ArrayList<>(tokens);
+    }
+
+    private int scoreRow(Map<String, Object> row, List<String> tokens) {
+        String text = String.join(" ",
+                str(row, "name"), str(row, "gender"), str(row, "constellation"), str(row, "occupation"),
+                str(row, "education"), str(row, "personality"), str(row, "hobbies"),
+                str(row, "schedule"), str(row, "diet"), str(row, "love_view"), str(row, "ideal_type"))
+                .toLowerCase();
+        int score = 0;
+        for (String token : tokens) {
+            if (text.contains(token)) {
+                score++;
+            }
+        }
+        return score;
+    }
+
+    private Document toDocument(Map<String, Object> row, int score) {
+        String name = str(row, "name");
+        String text = """
+                候选人资料（来源：MySQL candidate_info 表）：
+                姓名：%s
+                性别：%s
+                年龄：%s
+                星座：%s
+                职业：%s
+                学历：%s
+                身高：%s
+                性格：%s
+                爱好：%s
+                作息：%s
+                饮食偏好：%s
+                感情观：%s
+                理想型描述：%s
+                """.formatted(
+                name, str(row, "gender"), str(row, "age"), str(row, "constellation"), str(row, "occupation"),
+                str(row, "education"), str(row, "height"), str(row, "personality"), str(row, "hobbies"),
+                str(row, "schedule"), str(row, "diet"), str(row, "love_view"), str(row, "ideal_type"));
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("filename", "MySQL候选表 - " + name);
+        metadata.put("storage", "mysql");
+        metadata.put("name", name);
+        metadata.put("score", score);
+        return new Document(text, metadata);
+    }
+
+    private String str(Map<String, Object> row, String key) {
+        Object value = row.get(key);
+        return value == null ? "" : value.toString();
+    }
+
+    private record ScoredCandidate(Map<String, Object> row, int score) {
+    }
+}

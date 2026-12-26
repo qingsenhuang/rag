@@ -219,6 +219,10 @@ public class LoveApp {
     @jakarta.annotation.Resource
     private Advisor loveAppRagCitationAdvisor;
 
+    // 混合检索版 RAG Advisor（PGVector 优先，未命中降级 MySQL candidate_info）
+    @jakarta.annotation.Resource
+    private Advisor loveAppHybridRagAdvisor;
+
     @Autowired
     VectorStore vectorStore;
 
@@ -245,7 +249,9 @@ public class LoveApp {
                 // 应用知识库问答（PGVector 向量库，替代原内存向量库；VectorStore 需包装成 Advisor 才能挂载）
             //   .advisors(new QuestionAnswerAdvisor(vectorStore))
                 // PG 知识库问答 Advisor（QuestionAnswerAdvisor 的 Bean 化写法，不带引用标注）
-                .advisors(loveAppQuestionAnswerAdvisor)
+            //  .advisors(loveAppQuestionAnswerAdvisor)
+                // 混合检索版 Advisor：PGVector 未命中时降级查询 MySQL candidate_info，都未命中再走大模型自身回答
+                .advisors(loveAppHybridRagAdvisor)
                 // 带引用标注的 RAG Advisor：检索资料带 [编号]+来源，回答中用 [编号] 标明引用
                 // （与上面的知识库问答 Advisor 二选一，不要同时挂载，避免重复检索）
             //  .advisors(loveAppRagCitationAdvisor)

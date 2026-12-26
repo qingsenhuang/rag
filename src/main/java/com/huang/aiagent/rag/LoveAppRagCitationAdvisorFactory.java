@@ -7,8 +7,9 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
 import org.springframework.ai.rag.generation.augmentation.ContextualQueryAugmenter;
 import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
-import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
-import org.springframework.ai.vectorstore.VectorStore;
+// 原 VectorStore 版写法（已注释保留）：
+// import org.springframework.ai.rag.retrieval.search.VectorStoreDocumentRetriever;
+// import org.springframework.ai.vectorstore.VectorStore;
 
 import java.util.List;
 import java.util.function.Function;
@@ -42,13 +43,30 @@ public class LoveAppRagCitationAdvisorFactory {
             回答：
             """;
 
-    public static Advisor createCitationAdvisor(VectorStore vectorStore) {
-        // 文档检索器：取最相似的 5 条资料，低于相似度阈值的视为未命中知识库
-        DocumentRetriever documentRetriever = VectorStoreDocumentRetriever.builder()
-                .vectorStore(vectorStore)
-                .topK(5)
-                .similarityThreshold(LoveAppRagCitationAdvisorConfig.RAG_SIMILARITY_THRESHOLD)
-                .build();
+    // 原 VectorStore 版写法（已注释保留，现改为接收 HybridDocumentRetriever）
+//    public static Advisor createCitationAdvisor(VectorStore vectorStore) {
+//        // 文档检索器：取最相似的 5 条资料，低于相似度阈值的视为未命中知识库
+//        DocumentRetriever documentRetriever = VectorStoreDocumentRetriever.builder()
+//                .vectorStore(vectorStore)
+//                .topK(5)
+//                .similarityThreshold(LoveAppRagCitationAdvisorConfig.RAG_SIMILARITY_THRESHOLD)
+//                .build();
+//
+//        // 上下文增强器：给每条资料编号并附上来源，同时用带引用要求的模板组装提示词
+//        ContextualQueryAugmenter queryAugmenter = ContextualQueryAugmenter.builder()
+//                .documentFormatter(citationDocumentFormatter())
+//                .promptTemplate(new PromptTemplate(CITATION_PROMPT_TEMPLATE))
+//                .allowEmptyContext(true)
+//                .build();
+//
+//        return RetrievalAugmentationAdvisor.builder()
+//                .documentRetriever(documentRetriever)
+//                .queryAugmenter(queryAugmenter)
+//                .build();
+//    }
+
+    public static Advisor createCitationAdvisor(DocumentRetriever documentRetriever) {
+        // 文档检索器由外部传入（HybridDocumentRetriever：PGVector 优先，未命中降级 MySQL）
 
         // 上下文增强器：给每条资料编号并附上来源，同时用带引用要求的模板组装提示词
         ContextualQueryAugmenter queryAugmenter = ContextualQueryAugmenter.builder()

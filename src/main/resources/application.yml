@@ -55,6 +55,12 @@ app:
       qwen-max: qwen-max
       qwen-turbo: qwen-turbo
       qwen-long: qwen-long
+  # 混合检索二级数据源：MySQL 候选人结构化表（PGVector 未命中时降级查询）
+  mysql:
+    # createDatabaseIfNotExist=true：库不存在时自动创建（默认库名 love_agent）
+    url: jdbc:mysql://192.168.119.128:3307/love_agent?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    password: "123456"
 logging:
   level:
     org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor: debug

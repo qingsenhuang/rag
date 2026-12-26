@@ -3,6 +3,8 @@ package com.huang.aiagent.rag;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.prompt.PromptTemplate;
+import org.springframework.ai.rag.advisor.RetrievalAugmentationAdvisor;
+import org.springframework.ai.rag.generation.augmentation.ContextualQueryAugmenter;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.context.annotation.Bean;
@@ -61,10 +63,51 @@ public class LoveAppRagCitationAdvisorConfig {
     }
 
     /**
-     * 暴露带引用标注的 RAG Advisor Bean，供 LoveApp 通过 @Resource 按名称注入
+     * 混合检索版知识库问答提示模板（不要求引用编号）
+     * 占位符：{query} 用户问题，{context} 检索到的资料（来自 PGVector 或 MySQL 降级结果）
+     */
+    private static final String HYBRID_RAG_PROMPT_TEMPLATE = """
+            用户问题：
+            {query}
+
+            以下是从知识库检索到的参考资料（可能为空或与问题无关）：
+            ---------------------
+            {context}
+            ---------------------
+
+            回答要求：
+            1. 如果参考资料中有能回答问题的信息，请严格依据参考资料回答，不要编造资料之外的信息。
+            2. 如果参考资料为空，或与问题无关、不足以回答问题，请忽略这些资料，直接根据你自己的知识正常回答，
+               并在回答开头说明“知识库未命中，以下为大模型自身回答”。
+            3. 不要仅因为参考资料里没有答案就拒绝回答。
+
+            回答：
+            """;
+
+    /**
+     * 混合检索版知识库问答 Advisor：PGVector 向量检索未命中时降级查询 MySQL candidate_info
      */
     @Bean
-    public Advisor loveAppRagCitationAdvisor(VectorStore vectorStore) {
-        return LoveAppRagCitationAdvisorFactory.createCitationAdvisor(vectorStore);
+    public Advisor loveAppHybridRagAdvisor(HybridDocumentRetriever hybridDocumentRetriever) {
+        return RetrievalAugmentationAdvisor.builder()
+                .documentRetriever(hybridDocumentRetriever)
+                .queryAugmenter(ContextualQueryAugmenter.builder()
+                        .promptTemplate(new PromptTemplate(HYBRID_RAG_PROMPT_TEMPLATE))
+                        .allowEmptyContext(true)
+                        .build())
+                .build();
+    }
+
+    /**
+     * 暴露带引用标注的 RAG Advisor Bean，供 LoveApp 通过 @Resource 按名称注入
+     */
+    // 原纯 PGVector 版写法（已注释保留）：
+//    @Bean
+//    public Advisor loveAppRagCitationAdvisor(VectorStore vectorStore) {
+//        return LoveAppRagCitationAdvisorFactory.createCitationAdvisor(vectorStore);
+//    }
+    @Bean
+    public Advisor loveAppRagCitationAdvisor(HybridDocumentRetriever hybridDocumentRetriever) {
+        return LoveAppRagCitationAdvisorFactory.createCitationAdvisor(hybridDocumentRetriever);
     }
 }
