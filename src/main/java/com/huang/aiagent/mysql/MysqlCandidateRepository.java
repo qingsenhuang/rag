@@ -1,12 +1,9 @@
-package com.huang.aiagent.rag;
+package com.huang.aiagent.mysql;
 
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
+import com.huang.aiagent.rag.LoveAppDocumentLoader;
 import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.document.Document;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -20,7 +17,7 @@ import java.util.Set;
 
 /**
  * MySQL 候选人结构化表仓储
- * 作为混合检索的二级数据源：PGVector 向量检索未命中时，按关键词匹配 candidate_info 表
+ * 服务于恋爱对象推荐链路：从 candidate_info 表按关键词/列表查询候选人档案
  */
 @Component
 @Slf4j
@@ -35,7 +32,6 @@ public class MysqlCandidateRepository {
             "或者", "还有", "但是", "也是", "是否", "有没", "没有", "适合", "推荐", "帮我"
     );
 
-    private final HikariDataSource dataSource;
     private final JdbcTemplate jdbcTemplate;
     private final LoveAppDocumentLoader documentLoader;
 
@@ -44,42 +40,28 @@ public class MysqlCandidateRepository {
      */
     private volatile boolean ready = false;
 
-    public MysqlCandidateRepository(@Value("${app.mysql.url}") String url,
-                                    @Value("${app.mysql.username}") String username,
-                                    @Value("${app.mysql.password}") String password,
+    public MysqlCandidateRepository(MysqlJdbcProvider mysqlJdbcProvider,
                                     LoveAppDocumentLoader documentLoader) {
         this.documentLoader = documentLoader;
-        HikariConfig config = new HikariConfig();
-        config.setJdbcUrl(url);
-        config.setUsername(username);
-        config.setPassword(password);
-        config.setDriverClassName("com.mysql.cj.jdbc.Driver");
-        config.setPoolName("mysql-candidate-pool");
-        // 连接失败时不立即让应用启动失败，延迟到首次查询时再报错
-        config.setInitializationFailTimeout(-1);
-        this.dataSource = new HikariDataSource(config);
-        this.jdbcTemplate = new JdbcTemplate(dataSource);
+        // 连接池统一由 MysqlJdbcProvider 管理（与原自建 HikariDataSource 配置一致，连接失败不阻塞启动）
+        this.jdbcTemplate = mysqlJdbcProvider.jdbcTemplate();
     }
 
     @PostConstruct
     public void init() {
+        long start = System.currentTimeMillis();
         try {
             ensureTable();
             ensureGenderColumn();
+            ensureIndexes();
             seedIfEmpty();
             syncMissingGender();
             ready = true;
-            log.info("MySQL candidate_info 初始化完成，候选资料共 {} 条", count());
+            log.info("[MySQL-Candidate] candidate_info 初始化完成，候选资料共 {} 条，耗时 {} ms",
+                    count(), System.currentTimeMillis() - start);
         } catch (Exception e) {
             ready = false;
             log.error("MySQL candidate_info 初始化失败，混合检索降级将跳过 MySQL: {}", e.getMessage(), e);
-        }
-    }
-
-    @PreDestroy
-    public void destroy() {
-        if (dataSource != null) {
-            dataSource.close();
         }
     }
 
@@ -197,6 +179,28 @@ public class MysqlCandidateRepository {
     }
 
     /**
+     * 为候选人表的常用筛选字段补充索引（性别、年龄、姓名），索引已存在则跳过
+     */
+    private void ensureIndexes() {
+        createIndexIfAbsent("idx_candidate_gender", "CREATE INDEX idx_candidate_gender ON candidate_info (gender)");
+        createIndexIfAbsent("idx_candidate_age", "CREATE INDEX idx_candidate_age ON candidate_info (age)");
+        createIndexIfAbsent("idx_candidate_name", "CREATE INDEX idx_candidate_name ON candidate_info (name)");
+    }
+
+    private void createIndexIfAbsent(String indexName, String ddl) {
+        Integer exists = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema = DATABASE()
+                  AND table_name = 'candidate_info'
+                  AND index_name = ?
+                """, Integer.class, indexName);
+        if (exists == null || exists == 0) {
+            jdbcTemplate.execute(ddl);
+            log.info("[MySQL-Candidate] candidate_info 已创建索引 {}", indexName);
+        }
+    }
+
+    /**
      * 已有数据但 gender 为空时，用 Markdown 文档里的性别回填
      */
     private void syncMissingGender() {
@@ -233,6 +237,39 @@ public class MysqlCandidateRepository {
     private int count() {
         Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM candidate_info", Integer.class);
         return count == null ? 0 : count;
+    }
+
+    /**
+     * 取候选人列表（供推荐接口在没有关键词命中时兜底，全部交给大模型判断）
+     */
+    public List<Document> listCandidates(int limit) {
+        if (!ready) {
+            return List.of();
+        }
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT * FROM candidate_info ORDER BY id LIMIT ?", limit);
+            List<Document> documents = new ArrayList<>();
+            for (Map<String, Object> row : rows) {
+                documents.add(toDocument(row, 0));
+            }
+            log.info("[MySQL-Candidate] 列表兜底取候选资料 {} 条", documents.size());
+            return documents;
+        } catch (Exception e) {
+            log.warn("[MySQL-Candidate] 列表查询失败: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    public int size() {
+        if (!ready) {
+            return 0;
+        }
+        return count();
+    }
+
+    public boolean isReady() {
+        return ready;
     }
 
     private Map<String, String> parseFields(String content) {

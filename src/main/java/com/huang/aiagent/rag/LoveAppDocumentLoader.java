@@ -17,13 +17,13 @@ import java.util.List;
  */
 @Component
 @Slf4j
-class LoveAppDocumentLoader {
+public class LoveAppDocumentLoader {
 
     private final ResourcePatternResolver resourcePatternResolver;
 
 
     // 构造函数时，注入 ResourcePatternResolver
-    LoveAppDocumentLoader(ResourcePatternResolver resourcePatternResolver) {
+    public LoveAppDocumentLoader(ResourcePatternResolver resourcePatternResolver) {
         this.resourcePatternResolver = resourcePatternResolver;
     }
 
