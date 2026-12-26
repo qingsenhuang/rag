@@ -27,6 +27,11 @@ public class ChatClientRegistry {
      */
     private final Map<String, ChatClient> chatClients = new ConcurrentHashMap<>();
 
+    /**
+     * 模型别名 -> 实际模型名
+     */
+    private final Map<String, String> modelNames = new ConcurrentHashMap<>();
+
     private final AiModelProperties properties;
 
     /**
@@ -46,6 +51,7 @@ public class ChatClientRegistry {
     public void init() {
         properties.getModels().forEach((alias, modelName) -> {
             chatClients.put(alias, createDashScopeChatClient(modelName));
+            modelNames.put(alias, modelName);
             log.info("注册模型 [{}] -> {}", alias, modelName);
         });
         if (!chatClients.containsKey(properties.getDefaultModel())) {
@@ -77,6 +83,17 @@ public class ChatClientRegistry {
     }
 
     /**
+     * 获取指定模型别名对应的实际模型名
+     */
+    public String getModelName(String modelKey) {
+        String modelName = modelNames.get(modelKey);
+        if (modelName == null) {
+            throw new BusinessException("未知模型: " + modelKey + "，可用模型: " + listModels());
+        }
+        return modelName;
+    }
+
+    /**
      * 获取默认模型的 ChatClient
      */
     public ChatClient getDefault() {
@@ -101,8 +118,16 @@ public class ChatClientRegistry {
      * 动态注册其他厂商/自定义的 ChatClient（如后续接入 OpenAI、DeepSeek 等）
      */
     public void register(String modelKey, ChatClient chatClient) {
+        register(modelKey, modelKey, chatClient);
+    }
+
+    /**
+     * 动态注册其他厂商/自定义的 ChatClient，并记录实际模型名
+     */
+    public void register(String modelKey, String modelName, ChatClient chatClient) {
         chatClients.put(modelKey, chatClient);
-        log.info("动态注册模型 [{}]", modelKey);
+        modelNames.put(modelKey, modelName);
+        log.info("动态注册模型 [{}] -> {}", modelKey, modelName);
     }
 
     /**

@@ -34,9 +34,14 @@ public class VisionApp {
      * @return AI 对图片的描述
      */
     public String analyzeImage(String question, MimeType mimeType, Resource imageResource) {
+        // 原 M6 写法（已注释保留）：
+        // DashScopeChatOptions options = DashScopeChatOptions.builder().withModel(VISION_MODEL).build();
+        // 1.0.0 GA 的 DashScopeChatOptions 不再提供 builder().withModel()，改为无参构造 + setModel
+        DashScopeChatOptions options = new DashScopeChatOptions();
+        options.setModel(VISION_MODEL);
         String content = chatClient.prompt()
                 // 多模态需切换到 qwen-vl 系列模型，不影响默认的 qwen-plus 配置
-                .options(DashScopeChatOptions.builder().withModel(VISION_MODEL).build())
+                .options(options)
                 .user(userSpec -> userSpec.text(question).media(mimeType, imageResource))
                 .call()
                 .content();

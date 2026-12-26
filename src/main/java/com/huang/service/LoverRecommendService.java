@@ -55,7 +55,7 @@ public class LoverRecommendService {
 
         // 2. 拼接检索结果作为上下文
         String context = candidates.stream()
-                .map(Document::getFormattedContent)
+                .map(Document::getText)
                 .collect(Collectors.joining("\n\n"));
 
         // 3. 交给大模型生成推荐结果 + 匹配理由
