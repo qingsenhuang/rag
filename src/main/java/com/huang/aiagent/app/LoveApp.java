@@ -152,6 +152,7 @@ public class LoveApp {
     }
 
     public String doChat(String message, String chatId) {
+        log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         ChatResponse response = chatClient
                 .prompt()
                 .user(message)
@@ -174,6 +175,7 @@ public class LoveApp {
     }
 
     public LoveReport doChatWithReport(String message, String chatId, String username) {
+        log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         // 渲染报告模板中的 {username} 变量
         String reportSystemPrompt = new PromptTemplate(reportPromptTemplate)
                 .render(Map.of("username", username));
@@ -227,7 +229,7 @@ public class LoveApp {
      * @return
      */
     public String doChatWithRag(String message, String chatId) {
-
+        log.info("【本次调用模型】modelName: {}", getCurrentModelName());
 
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
 
@@ -272,6 +274,7 @@ public class LoveApp {
      * @return
      */
     public String doChatWithRagCitation(String message, String chatId) {
+        log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
 
         ChatResponse chatResponse = chatClient

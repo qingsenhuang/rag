@@ -33,18 +33,21 @@ public class LoveAppRagCitationAdvisorFactory {
             ---------------------
 
             回答要求：
-            1. 只根据参考资料回答，不要编造资料之外的信息；资料不足时直接说明。
-            2. 凡引用某条资料的内容，必须在句末标注对应编号，如 [1]；多条资料支持同一结论时写成 [1][3]。
-            3. 不要自行修改或省略资料编号，也不要编造不存在的编号。
+            1. 如果参考资料中有能回答问题的信息，只根据参考资料回答，不要编造资料之外的信息。
+            2. 如果参考资料为空，或与问题无关、不足以回答问题，请忽略这些资料，直接根据你自己的知识正常回答，
+               并在回答开头说明“知识库未命中，以下为大模型自身回答”；这种情况下不需要标注编号。
+            3. 凡引用某条资料的内容，必须在句末标注对应编号，如 [1]；多条资料支持同一结论时写成 [1][3]。
+            4. 不要自行修改或省略资料编号，也不要编造不存在的编号。
 
             回答：
             """;
 
     public static Advisor createCitationAdvisor(VectorStore vectorStore) {
-        // 文档检索器：取最相似的 5 条资料
+        // 文档检索器：取最相似的 5 条资料，低于相似度阈值的视为未命中知识库
         DocumentRetriever documentRetriever = VectorStoreDocumentRetriever.builder()
                 .vectorStore(vectorStore)
                 .topK(5)
+                .similarityThreshold(LoveAppRagCitationAdvisorConfig.RAG_SIMILARITY_THRESHOLD)
                 .build();
 
         // 上下文增强器：给每条资料编号并附上来源，同时用带引用要求的模板组装提示词

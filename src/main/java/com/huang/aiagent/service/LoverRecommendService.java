@@ -1,4 +1,4 @@
-package com.huang.service;
+package com.huang.aiagent.service;
 
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;

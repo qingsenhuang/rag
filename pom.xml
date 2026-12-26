@@ -85,6 +85,15 @@
             <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
             <version>4.4.0</version>
         </dependency>
+
+        <!-- 修复 Spring Boot 3.4.4 与 Knife4j 4.4.0 自带的 springdoc 2.3.0 不兼容问题：
+             springdoc 2.3.0 基于 Spring Framework 6.1，在 Spring Boot 3.4(Spring 6.2) 下 /v3/api-docs 会报 NoSuchMethodError 导致 Knife4j 页面找不到接口。
+             显式指定与 Spring Boot 3.4.4 配套的 springdoc 2.8.6 覆盖传递依赖 -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>2.8.6</version>
+        </dependency>
         <!-- https://mvnrepository.com/artifact/com.alibaba/dashscope-sdk-java -->
         <dependency>
             <groupId>com.alibaba</groupId>

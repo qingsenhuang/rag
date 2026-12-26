@@ -3,7 +3,7 @@ package com.huang.aiagent.controller;
 import com.huang.aiagent.app.LoveApp;
 import com.huang.aiagent.common.Result;
 import com.huang.aiagent.llm.ChatClientRegistry;
-import com.huang.service.LoverRecommendService;
+import com.huang.aiagent.service.LoverRecommendService;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
