@@ -3,7 +3,7 @@
 # 忽略的文件和目录
 application-local.yml
 .env
-tmp/chat-memory/**
+tmp
 
 HELP.md
 target/
@@ -40,3 +40,5 @@ build/
 .vscode/
 /tmp/chat-memory/
 /src/test/
+/tmp/
+

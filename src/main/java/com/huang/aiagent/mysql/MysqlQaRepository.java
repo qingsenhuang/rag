@@ -38,11 +38,6 @@ public class MysqlQaRepository {
     private static final String CANDIDATE_FILE = "恋爱对象文档.md";
 
     /**
-     * 候选人档案文档，不导入通用问答表（候选人数据单独放 candidate_info）
-     */
-    private static final String CANDIDATE_FILE = "恋爱对象文档.md";
-
-    /**
      * 关键词检索时忽略的常见二字停用词，避免"我的""喜欢"之类词误命中
      */
     private static final Set<String> STOP_TOKENS = Set.of(
