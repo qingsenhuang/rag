@@ -21,13 +21,14 @@ public class ToolRegistration {
      * @return ToolCallbacks
      */
     @Bean
-    public ToolCallback[] allTools() {
+    public ToolCallback[] allTools(TimeTool timeTool) {
         FileOperationTool fileOperationTool = new FileOperationTool();
         WebSearchTool webSearchTool = new WebSearchTool(searchApiKey);
         WebScrapingTool webScrapingTool = new WebScrapingTool();
         ResourceDownloadTool resourceDownloadTool = new ResourceDownloadTool();
         TerminalOperationTool terminalOperationTool = new TerminalOperationTool();
         PDFGenerationTool pdfGenerationTool = new PDFGenerationTool();
+        // 邮件工具 EmailTool 已废弃，暂不注册
         // 注册所有工具,from 方法返回 ToolCallbacks 实例
         return ToolCallbacks.from(
             fileOperationTool,
@@ -35,7 +36,8 @@ public class ToolRegistration {
             webScrapingTool,
             resourceDownloadTool,
             terminalOperationTool,
-            pdfGenerationTool
+            pdfGenerationTool,
+            timeTool
         );
     }
 }
