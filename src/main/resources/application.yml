@@ -10,6 +10,21 @@ spring:
     username: postgres
     password: 123456
   ai:
+    # MCP 客户端（stdio 传输）：配置文件中的 MCP Server 会通过 npx 启动子进程
+    mcp:
+      client:
+        enabled: true
+        name: love-app-mcp-client
+        version: 1.0.0
+        # SYNC 对应 SyncMcpToolCallbackProvider，ASYNC 对应 AsyncMcpToolCallbackProvider
+        type: SYNC
+        request-timeout: 30s
+        # 开启后自动注册 ToolCallbackProvider，可在 LoveApp 中注入
+        toolcallback:
+          enabled: true
+        stdio:
+          # Claude Desktop 格式的 MCP Server 配置文件（其中的 env 是原样字符串，不会解析 ${} 占位符）
+          servers-configuration: classpath:mcp-servers.json
     vectorstore:
       pgvector:
         index-type: HNSW

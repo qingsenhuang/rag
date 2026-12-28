@@ -178,7 +178,12 @@
             <scope>test</scope>
         </dependency>
 
-
+        <!-- 支持mcp客户端 -->
+        <!-- Spring AI 1.0.0 GA 起 artifact 改名为 spring-ai-starter-mcp-client，版本由 spring-ai-bom 统一管理 -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-mcp-client</artifactId>
+        </dependency>
 
 
     </dependencies>

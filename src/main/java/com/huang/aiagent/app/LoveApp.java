@@ -19,6 +19,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -255,13 +256,13 @@ public class LoveApp {
                 // PG 知识库问答 Advisor（QuestionAnswerAdvisor 的 Bean 化写法，不带引用标注）
             //  .advisors(loveAppQuestionAnswerAdvisor)
                 // 混合检索版 Advisor：PGVector 未命中时降级查询 MySQL candidate_info，都未命中再走大模型自身回答
-                .advisors(loveAppHybridRagAdvisor)
+             //  .advisors(loveAppHybridRagAdvisor)
                 // 带引用标注的 RAG Advisor：检索资料带 [编号]+来源，回答中用 [编号] 标明引用
                 // （与上面的知识库问答 Advisor 二选一，不要同时挂载，避免重复检索）
             //  .advisors(loveAppRagCitationAdvisor)
 
-                // 应用知识库问答（本地知识库）
-            //  .advisors(new QuestionAnswerAdvisor(loveAppVectorStore))
+                // 应用知识库问答（本地内存知识库）
+          .advisors(new QuestionAnswerAdvisor(loveAppVectorStore))
                 // 应用增强检索服务（云知识库服务）
                 //.advisors(loveAppRagCloudAdvisor)
                 //自定义上下文查询增强器
@@ -317,6 +318,26 @@ public class LoveApp {
                 // 开启日志，便于观察效果
                 .advisors(new MyCustomAdvisor())
                 .tools(allTools)
+                .call()
+                .chatResponse();
+        String content = response.getResult().getOutput().getText();
+        log.info("content: {}", content);
+        return content;
+    }
+
+    @jakarta.annotation.Resource
+    private ToolCallbackProvider toolCallbackProvider;
+
+    public String doChatWithMcp(String message, String chatId) {
+        ChatResponse response = chatClient
+                .prompt()
+                .user(message)
+                .advisors(spec -> spec.param(CHAT_MEMORY_CONVERSATION_ID_KEY, chatId)
+                        .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10))
+                // 开启日志，便于观察效果
+                .advisors(new MyCustomAdvisor())
+                // 应用地图 MCP
+                .toolCallbacks(toolCallbackProvider)
                 .call()
                 .chatResponse();
         String content = response.getResult().getOutput().getText();

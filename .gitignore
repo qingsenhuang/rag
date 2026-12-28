@@ -4,6 +4,7 @@
 application-local.yml
 .env
 tmp
+mcp-servers.json
 
 HELP.md
 target/
