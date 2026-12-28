@@ -54,29 +54,44 @@ public class LoveAppController {
 
     /**
      * 普通对话（用于验证模型切换是否生效，带文件对话记忆）
+     * status 为可选身份参数（单身/恋爱/已婚），传入后身份切换时会自动清空旧对话记忆
      */
     @GetMapping("/chat")
     public Result<String> chat(@RequestParam String message,
-                               @RequestParam(defaultValue = "default") String chatId) {
-        return Result.success(loveApp.doChat(message, chatId));
+                               @RequestParam(defaultValue = "default") String chatId,
+                               @RequestParam(required = false) String status) {
+        return Result.success(loveApp.doChat(message, chatId, status));
     }
 
     /**
      * RAG 对话（走 LoveApp 已有的 QuestionAnswerAdvisor 链路，带对话记忆）
+     * status 为可选身份参数（单身/恋爱/已婚），不传时按提问关键词自动推断身份
      */
     @GetMapping("/rag/chat")
     public Result<String> chatWithRag(@RequestParam String message,
-                                      @RequestParam(defaultValue = "default") String chatId) {
-        return Result.success(loveApp.doChatWithRag(message, chatId));
+                                      @RequestParam(defaultValue = "default") String chatId,
+                                      @RequestParam(required = false) String status) {
+        return Result.success(loveApp.doChatWithRag(message, chatId, status));
     }
 
     /**
      * RAG 对话（带引用标注机制，回答中用 [1][2] 标明检索来源，可与 /rag/chat 并存）
+     * status 为可选身份参数（单身/恋爱/已婚），不传时按提问关键词自动推断身份
      */
     @GetMapping("/rag/citation")
     public Result<String> chatWithRagCitation(@RequestParam String message,
-                                             @RequestParam(defaultValue = "default") String chatId) {
-        return Result.success(loveApp.doChatWithRagCitation(message, chatId));
+                                             @RequestParam(defaultValue = "default") String chatId,
+                                             @RequestParam(required = false) String status) {
+        return Result.success(loveApp.doChatWithRagCitation(message, chatId, status));
+    }
+
+    /**
+     * 清空指定会话的对话记忆与身份状态记录
+     */
+    @PostMapping("/memory/clear")
+    public Result<String> clearMemory(@RequestParam String chatId) {
+        loveApp.clearChatMemory(chatId);
+        return Result.success("会话记忆已清空: " + chatId);
     }
 
     /**

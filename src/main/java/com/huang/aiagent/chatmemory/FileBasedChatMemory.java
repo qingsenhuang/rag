@@ -20,6 +20,8 @@ import java.util.List;
 public class FileBasedChatMemory implements ChatMemory {
 
     private final String BASE_DIR;
+    // 记忆窗口大小：只保留最近 20 条消息（约 10 轮对话），避免历史无限增长、旧人设长期残留
+    private static final int MAX_MESSAGES = 20;
     private static final Kryo kryo = new Kryo();
 
     // 初始化Kryo，设置不强制注册
@@ -68,7 +70,12 @@ public class FileBasedChatMemory implements ChatMemory {
     @Override
     public List<Message> get(String conversationId) {
         // 1.0.0 GA 的 ChatMemory 只保留 get(String)，窗口大小由 ChatMemory 实现自行控制
-        return getOrCreateConversation(conversationId);
+        List<Message> allMessages = getOrCreateConversation(conversationId);
+        // 超出窗口时只返回最近 MAX_MESSAGES 条消息，保证 Prompt 中不携带过多旧历史
+        if (allMessages.size() <= MAX_MESSAGES) {
+            return allMessages;
+        }
+        return new ArrayList<>(allMessages.subList(allMessages.size() - MAX_MESSAGES, allMessages.size()));
     }
 
     @Override

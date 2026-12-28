@@ -1,0 +1,105 @@
+package com.huang.aiagent.chatmemory;
+
+import org.springframework.stereotype.Component;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 会话身份状态管理器：记录每个会话当前的身份（单身/恋爱/已婚），
+ * 用于在身份切换时识别并清空旧人设相关的对话记忆，避免上下文串扰。
+ */
+@Component
+public class ChatStatusManager {
+
+    public static final String STATUS_SINGLE = "单身";
+    public static final String STATUS_LOVING = "恋爱";
+    public static final String STATUS_MARRIED = "已婚";
+
+    // chatId -> 当前身份状态；仅保存在内存中，应用重启后首次识别到身份会重新校准
+    private final Map<String, String> chatStatusMap = new ConcurrentHashMap<>();
+
+    /**
+     * 解析本次请求的身份状态：优先使用接口传入的 status，未传时按提问关键词推断
+     *
+     * @param status  接口传入的可选身份（单身/恋爱/已婚，也兼容 single/love/married）
+     * @param message 用户本次提问，用于未传 status 时做关键词推断
+     * @return 归一化后的身份状态；无法识别时返回 null
+     */
+    public String resolveStatus(String status, String message) {
+        String normalized = normalizeStatus(status);
+        if (normalized != null) {
+            return normalized;
+        }
+        return inferStatusFromMessage(message);
+    }
+
+    /**
+     * 判断会话身份是否发生变化，并记录本次身份
+     *
+     * @param chatId 会话 ID
+     * @param status 归一化后的身份状态
+     * @return true 表示需要清空该会话的历史记忆（首次识别身份也返回 true，用于清理可能遗留的旧记忆）
+     */
+    public boolean checkStatusChanged(String chatId, String status) {
+        if (chatId == null || chatId.isBlank() || status == null || status.isBlank()) {
+            return false;
+        }
+        String previous = chatStatusMap.put(chatId, status);
+        return previous == null || !previous.equals(status);
+    }
+
+    /**
+     * 清空某个会话的身份状态记录（清空对话记忆时同步调用）
+     */
+    public void remove(String chatId) {
+        if (chatId != null) {
+            chatStatusMap.remove(chatId);
+        }
+    }
+
+    /**
+     * 归一化接口传入的身份参数，兼容中文和英文写法
+     */
+    private String normalizeStatus(String status) {
+        if (status == null || status.isBlank()) {
+            return null;
+        }
+        String s = status.trim();
+        if (s.contains("单身") || s.equalsIgnoreCase("single")) {
+            return STATUS_SINGLE;
+        }
+        if (s.contains("已婚") || s.contains("结婚") || s.equalsIgnoreCase("married")) {
+            return STATUS_MARRIED;
+        }
+        if (s.contains("恋爱") || s.equalsIgnoreCase("love") || s.equalsIgnoreCase("loving")) {
+            return STATUS_LOVING;
+        }
+        return null;
+    }
+
+    /**
+     * 按关键词从提问中推断身份：已婚优先于单身，单身优先于恋爱，
+     * 避免“恋爱对象”等词把已婚/单身用户误判为恋爱状态
+     */
+    private String inferStatusFromMessage(String message) {
+        if (message == null || message.isBlank()) {
+            return null;
+        }
+        if (message.contains("已婚") || message.contains("结婚") || message.contains("婚后")
+                || message.contains("老公") || message.contains("老婆")
+                || message.contains("婚姻") || message.contains("配偶")) {
+            return STATUS_MARRIED;
+        }
+        if (message.contains("单身") || message.contains("相亲") || message.contains("脱单")) {
+            return STATUS_SINGLE;
+        }
+        if (message.contains("恋爱") || message.contains("对象")
+                || message.contains("男朋友") || message.contains("女朋友")
+                || message.contains("恋人") || message.contains("另一半")
+                || message.contains("情侣")) {
+            return STATUS_LOVING;
+        }
+        return null;
+    }
+}
