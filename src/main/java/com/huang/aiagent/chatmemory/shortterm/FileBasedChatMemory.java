@@ -1,4 +1,4 @@
-package com.huang.aiagent.chatmemory;
+package com.huang.aiagent.chatmemory.shortterm;
 
 import com.esotericsoftware.kryo.Kryo;
 import lombok.extern.slf4j.Slf4j;
@@ -20,6 +20,7 @@ import java.util.List;
  */
 @Slf4j
 public class FileBasedChatMemory implements ChatMemory {
+
 
     private final String BASE_DIR;
     // 记忆窗口大小：只保留最近 20 条消息（约 10 轮对话），避免历史无限增长、旧人设长期残留

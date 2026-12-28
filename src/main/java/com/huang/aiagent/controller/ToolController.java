@@ -58,8 +58,9 @@ public class ToolController {
      */
     @GetMapping("/chat")
     public Result<String> chatWithTools(@RequestParam String message,
-                                        @RequestParam(defaultValue = "default") String chatId) {
-        return Result.success(loveApp.doChatWithTools(message, chatId));
+                                        @RequestParam(defaultValue = "default") String chatId,
+                                        @RequestParam(defaultValue = "default") String userId) {
+        return Result.success(loveApp.doChatWithTools(message, chatId, userId));
     }
 
     /**

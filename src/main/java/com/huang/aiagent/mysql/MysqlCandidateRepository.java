@@ -10,10 +10,13 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * MySQL 候选人结构化表仓储
@@ -54,7 +57,7 @@ public class MysqlCandidateRepository {
             ensureTable();
             ensureGenderColumn();
             ensureIndexes();
-            seedIfEmpty();
+            syncFromMarkdown();
             syncMissingGender();
             ready = true;
             log.info("[MySQL-Candidate] candidate_info 初始化完成，候选资料共 {} 条，耗时 {} ms",
@@ -126,16 +129,13 @@ public class MysqlCandidateRepository {
     }
 
     /**
-     * 表为空时，从 classpath:document/*.md 解析候选人资料并写入
+     * 从 classpath:document/*.md 解析候选人资料并与 candidate_info 对齐：
+     * 删除当前文档中已不存在的旧候选人（如旧版 candidate_XX.md 遗留数据），新增或更新当前文档中的候选人
      */
-    private void seedIfEmpty() {
-        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM candidate_info", Integer.class);
-        if (count != null && count > 0) {
-            log.info("MySQL candidate_info 已有 {} 条数据，跳过初始化", count);
-            return;
-        }
+    private void syncFromMarkdown() {
         List<Document> documents = documentLoader.loadMarkdowns();
-        int inserted = 0;
+        Map<String, Map<String, String>> candidates = new LinkedHashMap<>();
+        Map<String, String> sourceFileByCandidate = new HashMap<>();
         for (Document document : documents) {
             Map<String, String> fields = parseFields(document.getText());
             String name = fields.get("姓名");
@@ -143,23 +143,57 @@ public class MysqlCandidateRepository {
                 // MarkdownDocumentReader 按 ## 切片，每片应含"姓名"字段；不含标题的碎片跳过
                 continue;
             }
-            if (existsByName(name)) {
-                continue;
-            }
-            Integer age = parseAge(fields.get("年龄"));
-            String sourceFile = String.valueOf(document.getMetadata().getOrDefault("filename", ""));
-            jdbcTemplate.update("""
-                            INSERT INTO candidate_info
-                                (name, gender, age, constellation, occupation, education, height,
-                                 personality, hobbies, schedule, diet, love_view, ideal_type, source_file)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                    name, fields.get("性别"), age, fields.get("星座"), fields.get("职业"), fields.get("学历"),
-                    fields.get("身高"), fields.get("性格"), fields.get("爱好"), fields.get("作息"),
-                    fields.get("饮食偏好"), fields.get("感情观"), fields.get("理想型描述"), sourceFile);
-            inserted++;
+            candidates.put(name, fields);
+            sourceFileByCandidate.put(name,
+                    String.valueOf(document.getMetadata().getOrDefault("filename", "")));
         }
-        log.info("MySQL candidate_info 初始化写入 {} 条候选资料", inserted);
+        if (candidates.isEmpty()) {
+            log.warn("[MySQL-Candidate] 未从 Markdown 解析到候选人，跳过同步");
+            return;
+        }
+
+        // 清理当前文档中已不存在的旧候选人
+        List<Map<String, Object>> existingRows = jdbcTemplate.queryForList("SELECT id, name FROM candidate_info");
+        int removed = 0;
+        for (Map<String, Object> row : existingRows) {
+            String existingName = str(row, "name");
+            if (!candidates.containsKey(existingName)) {
+                removed += jdbcTemplate.update("DELETE FROM candidate_info WHERE id = ?", row.get("id"));
+            }
+        }
+
+        int inserted = 0;
+        int updated = 0;
+        for (Map.Entry<String, Map<String, String>> entry : candidates.entrySet()) {
+            String name = entry.getKey();
+            Map<String, String> fields = entry.getValue();
+            Integer age = parseAge(fields.get("年龄"));
+            String sourceFile = sourceFileByCandidate.get(name);
+            if (existsByName(name)) {
+                updated += jdbcTemplate.update("""
+                                UPDATE candidate_info SET gender = ?, age = ?, constellation = ?, occupation = ?,
+                                    education = ?, height = ?, personality = ?, hobbies = ?, schedule = ?,
+                                    diet = ?, love_view = ?, ideal_type = ?, source_file = ?
+                                WHERE name = ?
+                                """,
+                        fields.get("性别"), age, fields.get("星座"), fields.get("职业"), fields.get("学历"),
+                        fields.get("身高"), fields.get("性格"), fields.get("爱好"), fields.get("作息"),
+                        fields.get("饮食偏好"), fields.get("感情观"), fields.get("理想型描述"), sourceFile, name);
+            } else {
+                jdbcTemplate.update("""
+                                INSERT INTO candidate_info
+                                    (name, gender, age, constellation, occupation, education, height,
+                                     personality, hobbies, schedule, diet, love_view, ideal_type, source_file)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                        name, fields.get("性别"), age, fields.get("星座"), fields.get("职业"), fields.get("学历"),
+                        fields.get("身高"), fields.get("性格"), fields.get("爱好"), fields.get("作息"),
+                        fields.get("饮食偏好"), fields.get("感情观"), fields.get("理想型描述"), sourceFile);
+                inserted++;
+            }
+        }
+        log.info("[MySQL-Candidate] candidate_info 同步完成：文档解析 {} 条，新增 {} 条，更新 {} 条，清理过期 {} 条",
+                candidates.size(), inserted, updated, removed);
     }
 
     /**
@@ -272,6 +306,13 @@ public class MysqlCandidateRepository {
         return ready;
     }
 
+    /**
+     * 候选人档案字段名，用于在 MarkdownDocumentReader 将多行合并为空格分隔的单行文本时兜底切分
+     */
+    private static final List<String> FIELD_KEYS = List.of(
+            "姓名", "性别", "年龄", "星座", "职业", "学历", "身高",
+            "性格", "爱好", "作息", "饮食偏好", "感情观", "理想型描述");
+
     private Map<String, String> parseFields(String content) {
         Map<String, String> fields = new HashMap<>();
         if (content == null) {
@@ -290,6 +331,23 @@ public class MysqlCandidateRepository {
             String value = stripped.substring(index + 1).strip();
             if (!key.isEmpty() && !value.isEmpty()) {
                 fields.put(key, value);
+            }
+        }
+        // MarkdownDocumentReader 可能把同一小节的多行合并成空格分隔的单行文本，
+        // 此时按行解析只能得到一条字段，改为按已知字段名正则切分兜底
+        if (fields.size() < 2) {
+            // 单行解析会把首个冒号后的全部内容当成一个值，这里清空后按字段名重新切分
+            fields.clear();
+            String keyPattern = String.join("|", FIELD_KEYS);
+            Pattern pattern = Pattern.compile(
+                    "(" + keyPattern + ")[：:]\\s*(.*?)(?=\\s*(?:" + keyPattern + ")[：:]|$)");
+            Matcher matcher = pattern.matcher(content);
+            while (matcher.find()) {
+                String key = matcher.group(1).strip();
+                String value = matcher.group(2).strip();
+                if (!key.isEmpty() && !value.isEmpty()) {
+                    fields.put(key, value);
+                }
             }
         }
         return fields;

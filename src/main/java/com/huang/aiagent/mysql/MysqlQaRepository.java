@@ -208,6 +208,21 @@ public class MysqlQaRepository {
                     filename, category, entries.size(), toInsert.size(), fileSkipped);
         }
 
+        // 清理已从 classpath 移除或改名的文档遗留的旧问答，保证 love_qa 与当前 Markdown 文档保持一致
+        Set<String> currentFiles = documentsByFile.keySet();
+        if (!currentFiles.isEmpty()) {
+            List<String> existingFiles = jdbcTemplate.queryForList(
+                    "SELECT DISTINCT source_file FROM love_qa WHERE source_file IS NOT NULL AND source_file <> ''",
+                    String.class);
+            for (String existingFile : existingFiles) {
+                if (!currentFiles.contains(existingFile)) {
+                    int deleted = jdbcTemplate.update("DELETE FROM love_qa WHERE source_file = ?", existingFile);
+                    removed += deleted;
+                    log.info("[MySQL-QA] 清理已移除文档 {} 的过期问答 {} 条", existingFile, deleted);
+                }
+            }
+        }
+
         long elapsed = System.currentTimeMillis() - start;
         ready = true;
         log.info("[MySQL-QA] 知识库文档同步完成：扫描 {} 条，新增 {} 条，删除过期 {} 条，跳过 {} 条，耗时 {} ms",

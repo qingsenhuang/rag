@@ -10,6 +10,12 @@ spring:
     username: postgres
     password: 123456
   ai:
+    # 显式指定嵌入模型：现有 vector_store 与 user_long_memory 中的向量均由 text-embedding-v1 生成（1536 维），
+    # Spring AI Alibaba 1.0.0.2 默认使用 text-embedding-v2，不指定会导致查询向量与库中向量不匹配、召回为 0
+    dashscope:
+      embedding:
+        options:
+          model: text-embedding-v1
     # MCP 客户端（stdio 传输）：配置文件中的 MCP Server 会通过 npx 启动子进程
     mcp:
       client:
@@ -18,7 +24,9 @@ spring:
         version: 1.0.0
         # SYNC 对应 SyncMcpToolCallbackProvider，ASYNC 对应 AsyncMcpToolCallbackProvider
         type: SYNC
-        request-timeout: 30s
+        # MCP 工具调用超时：首次调用需等待 npx 拉起高德 MCP / java 拉起图片搜索 MCP 子进程并完成工具调用，
+        # 实测冷启动约 26s，这里放宽到 60s 避免首次调用超时（与 PG 长期记忆无关）
+        request-timeout: 60s
         # 开启后自动注册 ToolCallbackProvider，可在 LoveApp 中注入
         toolcallback:
           enabled: true
@@ -70,6 +78,18 @@ app:
       qwen-max: qwen-max
       qwen-turbo: qwen-turbo
       qwen-long: qwen-long
+  # 长期记忆配置（PostgreSQL user_long_memory 表）
+  memory:
+    long-term:
+      # 是否启用长期记忆召回与抽取
+      enabled: true
+      # 每次召回最多返回的长期记忆条数
+      top-k: 5
+      # 余弦相似度阈值，低于该值的记忆不会被召回
+      # text-embedding-v1 下自然提问与记忆的相似度多在 0.4~0.6，原 0.6 过高会导致正常问题也召回 0 条，这里调整为 0.35
+      similarity-threshold: 0.35
+      # 每轮对话最多抽取的长期记忆条数
+      max-extract: 3
   # 混合检索二级数据源：MySQL 候选人结构化表（PGVector 未命中时降级查询）
   mysql:
     # createDatabaseIfNotExist=true：库不存在时自动创建（默认库名 love_agent）

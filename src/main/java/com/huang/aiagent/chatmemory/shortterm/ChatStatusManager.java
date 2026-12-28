@@ -1,4 +1,4 @@
-package com.huang.aiagent.chatmemory;
+package com.huang.aiagent.chatmemory.shortterm;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -34,8 +34,15 @@ public class ChatStatusManager {
             log.info("身份状态解析：使用接口传入 status=[{}] -> [{}]", status, normalized);
             return normalized;
         }
+        if (status != null && !status.isBlank()) {
+            log.info("身份状态解析：接口传入 status=[{}] 无法识别，降级按提问关键词推断", status);
+        }
         String inferred = inferStatusFromMessage(message);
-        log.info("身份状态解析：接口未传 status，按提问关键词推断 -> [{}]", inferred);
+        if (inferred == null) {
+            log.info("身份状态解析：接口未传/无法识别 status，且提问关键词未命中任何身份，返回 null 交由调用方兜底");
+        } else {
+            log.info("身份状态解析：接口未传 status，按提问关键词推断 -> [{}]", inferred);
+        }
         return inferred;
     }
 
@@ -44,16 +51,26 @@ public class ChatStatusManager {
      *
      * @param chatId 会话 ID
      * @param status 归一化后的身份状态
-     * @return true 表示需要清空该会话的历史记忆（首次识别身份也返回 true，用于清理可能遗留的旧记忆）
+     * @return true 表示发生了身份切换、需要清空该会话的历史记忆；
+     *         首次识别身份属于初始化，只记录身份并返回 false，避免误删刚写入的对话
      */
     public boolean checkStatusChanged(String chatId, String status) {
         if (chatId == null || chatId.isBlank() || status == null || status.isBlank()) {
             return false;
         }
         String previous = chatStatusMap.put(chatId, status);
-        boolean changed = previous == null || !previous.equals(status);
-        log.info("会话 [{}] 身份状态对比：历史=[{}]，本次=[{}]，是否需要清空记忆={}", chatId, previous, status, changed);
+        // 区分初始化与切换：历史身份为空表示首次识别，只记录不清空；历史身份存在且不一致才算切换
+        boolean changed = previous != null && !previous.equals(status);
+        log.info("会话 [{}] 身份状态对比：历史=[{}]，本次=[{}]，是否发生切换={}（历史为空视为初始化，不清空记忆）",
+                chatId, previous, status, changed);
         return changed;
+    }
+
+    /**
+     * 获取会话当前记录的身份状态（用于身份切换时归档旧身份长期记忆）
+     */
+    public String getStatus(String chatId) {
+        return chatId == null ? null : chatStatusMap.get(chatId);
     }
 
     /**
