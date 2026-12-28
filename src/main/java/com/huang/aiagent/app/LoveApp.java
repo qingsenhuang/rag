@@ -337,7 +337,7 @@ public class LoveApp {
                 // 开启日志，便于观察效果
                 .advisors(new MyCustomAdvisor())
                 // 应用地图 MCP
-                .toolCallbacks(toolCallbackProvider)
+             //   .toolCallbacks(toolCallbackProvider)
                 .call()
                 .chatResponse();
         String content = response.getResult().getOutput().getText();
