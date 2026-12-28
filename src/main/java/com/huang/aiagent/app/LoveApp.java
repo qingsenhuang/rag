@@ -80,7 +80,12 @@ public class LoveApp {
      */
     private void prepareChatMemory(String chatId, String status, String message) {
         String resolvedStatus = chatStatusManager.resolveStatus(status, message);
-        if (resolvedStatus != null && chatStatusManager.checkStatusChanged(chatId, resolvedStatus)) {
+        if (resolvedStatus == null) {
+            log.info("会话 [{}] 本次未识别到身份状态，沿用现有对话记忆", chatId);
+            return;
+        }
+        log.info("会话 [{}] 本次识别身份为 [{}]，开始校验是否切换", chatId, resolvedStatus);
+        if (chatStatusManager.checkStatusChanged(chatId, resolvedStatus)) {
             boolean hasHistory = !chatMemory.get(chatId).isEmpty();
             chatMemory.clear(chatId);
             if (hasHistory) {

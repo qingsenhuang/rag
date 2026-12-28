@@ -1,6 +1,7 @@
 package com.huang.aiagent.chatmemory;
 
 import com.esotericsoftware.kryo.Kryo;
+import lombok.extern.slf4j.Slf4j;
 import com.esotericsoftware.kryo.io.Input;
 import com.esotericsoftware.kryo.io.Output;
 import org.objenesis.strategy.StdInstantiatorStrategy;
@@ -15,8 +16,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 基于文件持久化的对话记忆
+ * 基于文件持久化的对话记忆（短期记忆：按会话保存最近若干条消息，超出窗口后只读取最近 MAX_MESSAGES 条）
  */
+@Slf4j
 public class FileBasedChatMemory implements ChatMemory {
 
     private final String BASE_DIR;
@@ -51,6 +53,7 @@ public class FileBasedChatMemory implements ChatMemory {
         List<Message> conversationMessages = getOrCreateConversation(conversationId);
         conversationMessages.addAll(messages);
         saveConversation(conversationId, conversationMessages);
+        log.info("会话 [{}] 写入 {} 条消息，当前累计 {} 条", conversationId, messages.size(), conversationMessages.size());
     }
 
     // 原 M6 写法（已注释保留）：
@@ -73,16 +76,23 @@ public class FileBasedChatMemory implements ChatMemory {
         List<Message> allMessages = getOrCreateConversation(conversationId);
         // 超出窗口时只返回最近 MAX_MESSAGES 条消息，保证 Prompt 中不携带过多旧历史
         if (allMessages.size() <= MAX_MESSAGES) {
+            log.info("会话 [{}] 读取记忆 {} 条（未超窗口 {} 条）", conversationId, allMessages.size(), MAX_MESSAGES);
             return allMessages;
         }
-        return new ArrayList<>(allMessages.subList(allMessages.size() - MAX_MESSAGES, allMessages.size()));
+        List<Message> windowMessages = new ArrayList<>(allMessages.subList(allMessages.size() - MAX_MESSAGES, allMessages.size()));
+        log.info("会话 [{}] 读取记忆 {} 条，超出窗口 {} 条，仅返回最近 {} 条",
+                conversationId, allMessages.size(), MAX_MESSAGES, windowMessages.size());
+        return windowMessages;
     }
 
     @Override
     public void clear(String conversationId) {
         File file = getConversationFile(conversationId);
         if (file.exists()) {
-            file.delete();
+            boolean deleted = file.delete();
+            log.info("会话 [{}] 清空对话记忆文件，删除结果: {}", conversationId, deleted);
+        } else {
+            log.info("会话 [{}] 无对话记忆文件，无需清空", conversationId);
         }
     }
 
@@ -99,7 +109,7 @@ public class FileBasedChatMemory implements ChatMemory {
             try (Input input = new Input(new FileInputStream(file))) {
                 messages = kryo.readObject(input, ArrayList.class);
             } catch (IOException e) {
-                e.printStackTrace();
+                log.error("会话 [{}] 读取对话记忆失败: {}", conversationId, e.getMessage(), e);
             }
         }
         return messages;
@@ -115,7 +125,7 @@ public class FileBasedChatMemory implements ChatMemory {
         try (Output output = new Output(new FileOutputStream(file))) {
             kryo.writeObject(output, messages);
         } catch (IOException e) {
-            e.printStackTrace();
+            log.error("会话 [{}] 保存对话记忆失败: {}", conversationId, e.getMessage(), e);
         }
     }
 

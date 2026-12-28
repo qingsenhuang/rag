@@ -1,5 +1,6 @@
 package com.huang.aiagent.chatmemory;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 用于在身份切换时识别并清空旧人设相关的对话记忆，避免上下文串扰。
  */
 @Component
+@Slf4j
 public class ChatStatusManager {
 
     public static final String STATUS_SINGLE = "单身";
@@ -29,9 +31,12 @@ public class ChatStatusManager {
     public String resolveStatus(String status, String message) {
         String normalized = normalizeStatus(status);
         if (normalized != null) {
+            log.info("身份状态解析：使用接口传入 status=[{}] -> [{}]", status, normalized);
             return normalized;
         }
-        return inferStatusFromMessage(message);
+        String inferred = inferStatusFromMessage(message);
+        log.info("身份状态解析：接口未传 status，按提问关键词推断 -> [{}]", inferred);
+        return inferred;
     }
 
     /**
@@ -46,7 +51,9 @@ public class ChatStatusManager {
             return false;
         }
         String previous = chatStatusMap.put(chatId, status);
-        return previous == null || !previous.equals(status);
+        boolean changed = previous == null || !previous.equals(status);
+        log.info("会话 [{}] 身份状态对比：历史=[{}]，本次=[{}]，是否需要清空记忆={}", chatId, previous, status, changed);
+        return changed;
     }
 
     /**
@@ -54,7 +61,8 @@ public class ChatStatusManager {
      */
     public void remove(String chatId) {
         if (chatId != null) {
-            chatStatusMap.remove(chatId);
+            String removed = chatStatusMap.remove(chatId);
+            log.info("会话 [{}] 移除身份状态记录，原状态=[{}]", chatId, removed);
         }
     }
 
