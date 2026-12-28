@@ -7,8 +7,18 @@
         "@amap/amap-maps-mcp-server"
       ],
       "env": {
-        "AMAP_MAPS_API_KEY": "${AMAP_MAPS_API_KEY}"
+        "AMAP_MAPS_API_KEY": "ad1afe5aaf456cdf4e95737b28a00c21"
       }
+    },
+    "image-search-mcp-server": {
+      "command": "C:/Users/Administrator/.jdks/openjdk-21.0.2/bin/java.exe",
+      "args": [
+        "-Dspring.ai.mcp.server.stdio=true",
+        "-Dspring.main.web-application-type=none",
+        "-jar",
+        "image-search-mcp-server/target/image-search-mcp-server-0.0.1-SNAPSHOT.jar"
+      ],
+      "env": {}
     }
   }
 }

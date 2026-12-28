@@ -3,6 +3,7 @@ package com.huang.aiagent.app;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
 import com.huang.aiagent.advisor.BannedWordAdvisor;
 import com.huang.aiagent.advisor.MyCustomAdvisor;
+import com.huang.aiagent.chatmemory.ChatStatusManager;
 import com.huang.aiagent.chatmemory.FileBasedChatMemory;
 import com.huang.aiagent.llm.ChatClientRegistry;
 import com.huang.aiagent.rag.LoveAppRagCustomAdvisorFactory;
@@ -11,7 +12,7 @@ import com.huang.aiagent.rag.QueryRewriter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
-//import org.springframework.ai.chat.client.advisor.QuestionAnswerAdvisor;
+
 import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
 import org.springframework.ai.chat.memory.ChatMemory;
@@ -65,6 +66,37 @@ public class LoveApp {
 
     @jakarta.annotation.Resource
     private ToolCallback[] allTools;
+
+    // 会话身份状态管理器：身份切换时清空旧记忆，避免单身/恋爱/已婚人设串上下文
+    @jakarta.annotation.Resource
+    private ChatStatusManager chatStatusManager;
+
+    /**
+     * 对话前准备记忆：识别本次身份，若与该会话历史身份不一致则清空旧对话记忆
+     *
+     * @param chatId  会话 ID
+     * @param status  接口传入的可选身份（单身/恋爱/已婚），为空时按提问关键词推断
+     * @param message 用户本次提问
+     */
+    private void prepareChatMemory(String chatId, String status, String message) {
+        String resolvedStatus = chatStatusManager.resolveStatus(status, message);
+        if (resolvedStatus != null && chatStatusManager.checkStatusChanged(chatId, resolvedStatus)) {
+            boolean hasHistory = !chatMemory.get(chatId).isEmpty();
+            chatMemory.clear(chatId);
+            if (hasHistory) {
+                log.info("会话 [{}] 身份切换为 [{}]，已清空旧对话记忆", chatId, resolvedStatus);
+            }
+        }
+    }
+
+    /**
+     * 手动清空指定会话的对话记忆与身份状态（供接口调用）
+     */
+    public void clearChatMemory(String chatId) {
+        chatMemory.clear(chatId);
+        chatStatusManager.remove(chatId);
+        log.info("会话 [{}] 对话记忆已清空", chatId);
+    }
 
 
     //    public LoveApp(ChatModel dashscopeChatModel) {
@@ -157,6 +189,14 @@ public class LoveApp {
     }
 
     public String doChat(String message, String chatId) {
+        return doChat(message, chatId, null);
+    }
+
+    /**
+     * 普通对话（支持可选身份参数 status，身份切换时自动清空旧记忆）
+     */
+    public String doChat(String message, String chatId, String status) {
+        prepareChatMemory(chatId, status, message);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         ChatResponse response = chatClient
                 .prompt()
@@ -180,6 +220,7 @@ public class LoveApp {
     }
 
     public LoveReport doChatWithReport(String message, String chatId, String username) {
+        prepareChatMemory(chatId, null, message);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         // 渲染报告模板中的 {username} 变量
         String reportSystemPrompt = new PromptTemplate(reportPromptTemplate)
@@ -238,6 +279,14 @@ public class LoveApp {
      * @return
      */
     public String doChatWithRag(String message, String chatId) {
+        return doChatWithRag(message, chatId, null);
+    }
+
+    /**
+     * RAG 对话（支持可选身份参数 status，身份切换时自动清空旧记忆）
+     */
+    public String doChatWithRag(String message, String chatId, String status) {
+        prepareChatMemory(chatId, status, message);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
 
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
@@ -285,6 +334,14 @@ public class LoveApp {
      * @return
      */
     public String doChatWithRagCitation(String message, String chatId) {
+        return doChatWithRagCitation(message, chatId, null);
+    }
+
+    /**
+     * RAG 对话（带引用标注，支持可选身份参数 status，身份切换时自动清空旧记忆）
+     */
+    public String doChatWithRagCitation(String message, String chatId, String status) {
+        prepareChatMemory(chatId, status, message);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
 
@@ -310,6 +367,7 @@ public class LoveApp {
      * @return
      */
     public String doChatWithTools(String message, String chatId) {
+        prepareChatMemory(chatId, null, message);
         ChatResponse response = chatClient
                 .prompt()
                 .user(message)
@@ -329,6 +387,7 @@ public class LoveApp {
     private ToolCallbackProvider toolCallbackProvider;
 
     public String doChatWithMcp(String message, String chatId) {
+        prepareChatMemory(chatId, null, message);
         ChatResponse response = chatClient
                 .prompt()
                 .user(message)
@@ -336,8 +395,8 @@ public class LoveApp {
                         .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10))
                 // 开启日志，便于观察效果
                 .advisors(new MyCustomAdvisor())
-                // 应用地图 MCP
-             //   .toolCallbacks(toolCallbackProvider)
+                // 应用地图 MCP 与图片搜索 MCP
+                .toolCallbacks(toolCallbackProvider)
                 .call()
                 .chatResponse();
         String content = response.getResult().getOutput().getText();

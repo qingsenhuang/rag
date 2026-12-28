@@ -184,7 +184,13 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-mcp-client</artifactId>
         </dependency>
-
+        <!-- MCP 服务端（图片搜索）独立在 image-search-mcp-server 模块中，通过 mcp-servers.json 以 stdio 方式启动；
+             主项目仅作为 MCP 客户端，不引入 M6 版 mcp-server starter，避免与 1.0.0 GA 的 spring-ai-mcp 冲突 -->
+        <!--        <dependency>-->
+        <!--            <groupId>org.springframework.ai</groupId>-->
+        <!--            <artifactId>spring-ai-mcp-server-webmvc-spring-boot-starter</artifactId>-->
+        <!--            <version>1.0.0-M6</version>-->
+        <!--        </dependency>-->
 
     </dependencies>
     <!-- 依赖仓库 -->
