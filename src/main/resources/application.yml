@@ -78,8 +78,14 @@ app:
       qwen-max: qwen-max
       qwen-turbo: qwen-turbo
       qwen-long: qwen-long
-  # 长期记忆配置（PostgreSQL user_long_memory 表）
+  # 短期记忆与长期记忆配置
   memory:
+    # 短期记忆配置（PostgreSQL chat_memory_message 表 + token 预算窗口）
+    short-term:
+      # 每次对话最多注入的历史消息 token 预算
+      # 按字符近似估算：中文等 CJK 字符约 1 字 ≈ 1 token，其他字符约 4 字符 ≈ 1 token
+      max-tokens: 2000
+    # 长期记忆配置（PostgreSQL user_long_memory 表）
     long-term:
       # 是否启用长期记忆召回与抽取
       enabled: true
@@ -90,6 +96,18 @@ app:
       similarity-threshold: 0.35
       # 每轮对话最多抽取的长期记忆条数
       max-extract: 3
+      # 冲突处理时召回的已有记忆候选条数
+      conflict-candidate-top-k: 8
+      # 冲突处理候选召回的相似度阈值（比正式召回更低，尽量把可能冲突的旧记忆找出来）
+      conflict-candidate-threshold: 0.2
+      # 异步抽取任务轮询间隔（毫秒）
+      task-poll-interval-ms: 3000
+      # 每次轮询最多处理的任务数
+      task-batch-size: 5
+      # 单条任务最大重试次数
+      task-max-retry: 3
+      # 重试基础退避时间（秒），按指数退避递增
+      task-backoff-seconds: 30
   # 混合检索二级数据源：MySQL 候选人结构化表（PGVector 未命中时降级查询）
   mysql:
     # createDatabaseIfNotExist=true：库不存在时自动创建（默认库名 love_agent）

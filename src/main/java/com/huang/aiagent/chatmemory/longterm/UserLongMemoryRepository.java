@@ -100,7 +100,7 @@ public class UserLongMemoryRepository {
      * 过滤条件：status=active；identity_status 匹配当前身份或为空；相似度不低于阈值
      *
      * @param userId          用户标识
-     * @param identityStatus  当前身份（可为空，为空时不过滤身份）
+     * @param identityStatus  当前身份（可为空，为空时仅召回未标记身份的通用记忆，避免跨身份召回）
      * @param queryEmbedding  用户问题的向量
      * @param topK            最多返回条数
      * @param similarityThreshold 余弦相似度阈值（如 0.6）
@@ -128,6 +128,9 @@ public class UserLongMemoryRepository {
         if (identityStatus != null && !identityStatus.isBlank()) {
             sql.append(" AND (identity_status = ? OR identity_status IS NULL)");
             args.add(identityStatus);
+        } else {
+            // 身份未知时仅召回未标记身份的通用记忆，避免无过滤导致其他身份的 active 记忆被召回
+            sql.append(" AND identity_status IS NULL");
         }
         sql.append(" ORDER BY embedding <=> ?::vector LIMIT ?");
         args.add(vectorLiteral);
@@ -139,6 +142,48 @@ public class UserLongMemoryRepository {
         log.info("[长期记忆] 向量召回完成：user_id={}，identity={}，命中 {} 条，阈值={}，topK={}",
                 userId, identityStatus, hits.size(), similarityThreshold, topK);
         return hits;
+    }
+
+    /**
+     * 按 id 更新已有记忆（冲突处理中的 UPDATE 操作）
+     * 仅允许更新属于该用户的记录，并把状态恢复为 active
+     */
+    public int updateById(Long id, String userId, String category, String content, String contentHash,
+                          float[] embedding, int importance, String sourceChatId) {
+        String sql = """
+                UPDATE user_long_memory
+                SET category = ?,
+                    content = ?,
+                    content_hash = ?,
+                    embedding = ?::vector,
+                    importance = ?,
+                    source_chat_id = ?,
+                    status = 'active',
+                    updated_at = now()
+                WHERE id = ? AND user_id = ?
+                """;
+        int updated = jdbcTemplate.update(sql,
+                category,
+                content,
+                contentHash,
+                toVectorLiteral(embedding),
+                importance,
+                sourceChatId,
+                id,
+                userId);
+        log.info("[长期记忆] 更新记忆：id={}，user_id={}，更新 {} 行", id, userId, updated);
+        return updated;
+    }
+
+    /**
+     * 按 id + 用户校验后标记记忆失效（冲突处理中的 DELETE 操作，软删除保留可追溯）
+     */
+    public int invalidateByIdAndUser(Long memoryId, String userId) {
+        int updated = jdbcTemplate.update(
+                "UPDATE user_long_memory SET status = 'invalid', updated_at = now() WHERE id = ? AND user_id = ? AND status <> 'invalid'",
+                memoryId, userId);
+        log.info("[长期记忆] 按用户标记记忆失效：id={}，user_id={}，更新 {} 行", memoryId, userId, updated);
+        return updated;
     }
 
     /**

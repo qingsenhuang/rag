@@ -4,8 +4,11 @@ import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
 import com.huang.aiagent.advisor.BannedWordAdvisor;
 import com.huang.aiagent.advisor.MyCustomAdvisor;
 import com.huang.aiagent.chatmemory.longterm.LongTermMemoryService;
+import com.huang.aiagent.chatmemory.longterm.MemoryExtractTaskRepository;
 import com.huang.aiagent.chatmemory.shortterm.ChatStatusManager;
-import com.huang.aiagent.chatmemory.shortterm.FileBasedChatMemory;
+// 旧版基于文件的短期记忆方案（已注释保留）：
+// import com.huang.aiagent.chatmemory.shortterm.FileBasedChatMemory;
+import com.huang.aiagent.chatmemory.shortterm.PgChatMemory;
 import com.huang.aiagent.llm.ChatClientRegistry;
 import com.huang.aiagent.rag.LoveAppRagCustomAdvisorFactory;
 import com.huang.aiagent.rag.PgVectorStoreConfig;
@@ -32,7 +35,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
+// 旧版异步写入直接使用 CompletableFuture（已注释保留，现改为 PG 任务表 + 定时 Worker）：
+// import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /**
@@ -72,7 +76,7 @@ public class LoveApp {
     @jakarta.annotation.Resource
     private ToolCallback[] allTools;
 
-    // 会话身份状态管理器：身份切换时清空旧记忆，避免单身/恋爱/已婚人设串上下文
+    // 会话身份状态管理器：记录并持久化会话身份，身份切换时切换到对应身份的记忆分桶
     @jakarta.annotation.Resource
     private ChatStatusManager chatStatusManager;
 
@@ -80,46 +84,51 @@ public class LoveApp {
     @jakarta.annotation.Resource
     private LongTermMemoryService longTermMemoryService;
 
+    // 长期记忆抽取任务表：对话结束后同步入队，由后台 Worker 异步消费并支持失败重试
+    @jakarta.annotation.Resource
+    private MemoryExtractTaskRepository memoryExtractTaskRepository;
+
     /**
      * 对话前准备记忆：
-     * 1. 识别本次身份，若与该会话历史身份不一致则清空短期对话记忆；
-     * 2. 若身份发生切换且传入了 userId，则归档旧身份的长期记忆（保留可追溯，不再参与召回）
+     * 1. 识别本次身份并记录到身份状态管理器（持久化，重启后可恢复）；
+     * 2. 身份切换不再清空短期记忆、也不归档长期记忆：短期记忆按 chatId + 身份分桶隔离，
+     *    长期记忆召回按身份过滤，切换只换桶不删历史，秒切回旧身份可完整恢复对话
      *
      * @param chatId  会话 ID
      * @param status  接口传入的可选身份（单身/恋爱/已婚），为空时按提问关键词推断
      * @param message 用户本次提问
-     * @param userId  用户标识（可为空，为空时跳过长期记忆归档）
      * @return 本次识别出的身份状态，未识别到时返回 null
      */
-    private String prepareChatMemory(String chatId, String status, String message, String userId) {
+    private String prepareChatMemory(String chatId, String status, String message) {
         String resolvedStatus = chatStatusManager.resolveStatus(status, message);
         if (resolvedStatus == null) {
             // 身份兜底：本次无法识别身份时，沿用该会话已记录的身份，避免长期记忆召回丢失身份过滤
             String fallbackStatus = chatStatusManager.getStatus(chatId);
             log.info("会话 [{}] 本次未识别到身份状态（传入 status=[{}]），沿用现有对话记忆；兜底身份=[{}]{}",
                     chatId, status, fallbackStatus,
-                    fallbackStatus == null ? "（无历史身份，长期记忆不限制身份）" : "");
+                    fallbackStatus == null ? "（无历史身份，长期记忆仅召回未标记身份的通用记忆）" : "");
             return fallbackStatus;
         }
         String previousStatus = chatStatusManager.getStatus(chatId);
         log.info("会话 [{}] 本次识别身份为 [{}]，历史身份为 [{}]，开始校验是初始化还是切换",
                 chatId, resolvedStatus, previousStatus);
         if (chatStatusManager.checkStatusChanged(chatId, resolvedStatus)) {
-            boolean hasHistory = !chatMemory.get(chatId).isEmpty();
-            chatMemory.clear(chatId);
-            if (hasHistory) {
-                log.info("会话 [{}] 身份切换为 [{}]，已清空旧对话记忆", chatId, resolvedStatus);
-            }
-            // 身份切换时归档旧身份的长期记忆，避免旧身份记忆污染新身份的回答
-            if (previousStatus != null && !previousStatus.equals(resolvedStatus)
-                    && userId != null && !userId.isBlank()) {
-                longTermMemoryService.archiveOldIdentity(userId, previousStatus);
-            }
+            // 身份切换只切换短期记忆分桶，不清空历史；旧身份对话记忆保留在各自分桶文件中，切回即可恢复
+            log.info("会话 [{}] 身份切换为 [{}]，短期记忆切换到新身份分桶（历史分桶保留，不清空、不归档长期记忆）",
+                    chatId, resolvedStatus);
         } else if (previousStatus == null) {
             // 首次识别身份属于初始化：只记录身份，不清空会话中已有的对话记忆
             log.info("会话 [{}] 首次识别身份为 [{}]，按初始化处理，不清空已有对话记忆", chatId, resolvedStatus);
         }
         return resolvedStatus;
+    }
+
+    /**
+     * 构造按身份分桶的短期记忆会话 ID：同一 chatId 下不同身份各自独立保存对话记忆，
+     * 身份切换只切换读取的桶，不删除任何历史，切回旧身份时历史可完整恢复
+     */
+    private String buildMemoryConversationId(String chatId, String identityStatus) {
+        return chatId + "__" + (identityStatus == null || identityStatus.isBlank() ? "未识别" : identityStatus);
     }
 
     /**
@@ -143,27 +152,39 @@ public class LoveApp {
     }
 
     /**
-     * 对话结束后异步抽取并写入长期记忆，不阻塞主对话响应
+     * 对话结束后把长期记忆抽取任务可靠写入任务表，由后台 Worker 异步抽取并支持失败重试
+     * （原实现直接 CompletableFuture.runAsync 无队列无重试，进程退出会丢任务，已注释保留在下方）
      */
     private void rememberLongTermMemoryAsync(String userId, String identityStatus, String chatId,
                                              String userMessage, String assistantMessage) {
         if (userId == null || userId.isBlank()) {
             return;
         }
-        CompletableFuture.runAsync(() -> {
-            try {
-                longTermMemoryService.remember(userId, identityStatus, chatId, userMessage, assistantMessage);
-            } catch (Exception e) {
-                log.error("[长期记忆] 异步抽取记忆失败: {}", e.getMessage(), e);
-            }
-        });
+        try {
+            memoryExtractTaskRepository.enqueue(userId, identityStatus, chatId, userMessage, assistantMessage);
+        } catch (Exception e) {
+            log.error("[长期记忆任务] 入队失败，本轮长期记忆将不会写入: {}", e.getMessage(), e);
+        }
+        // 原实现（已注释保留）：
+        // CompletableFuture.runAsync(() -> {
+        //     try {
+        //         longTermMemoryService.remember(userId, identityStatus, chatId, userMessage, assistantMessage);
+        //     } catch (Exception e) {
+        //         log.error("[长期记忆] 异步抽取记忆失败: {}", e.getMessage(), e);
+        //     }
+        // });
     }
 
     /**
      * 手动清空指定会话的对话记忆与身份状态（供接口调用）
+     * 清空该会话下所有身份分桶的短期记忆，长期记忆不受影响
      */
     public void clearChatMemory(String chatId) {
-        chatMemory.clear(chatId);
+        if (chatMemory instanceof PgChatMemory pgChatMemory) {
+            pgChatMemory.clearAllForChat(chatId);
+        } else {
+            chatMemory.clear(chatId);
+        }
         chatStatusManager.remove(chatId);
         log.info("会话 [{}] 对话记忆已清空", chatId);
     }
@@ -183,6 +204,7 @@ public class LoveApp {
 //                .build();
 //    }
     public LoveApp(ChatModel dashscopeChatModel,
+                   PgChatMemory pgChatMemory,
                    @Value("classpath:prompts/love-system.st") Resource systemPromptResource,
                    @Value("classpath:prompts/love-report.st") Resource reportPromptResource) {
         // 从资源文件加载 Prompt 模板
@@ -192,9 +214,11 @@ public class LoveApp {
         // 默认不指定模型，完全沿用 Spring AI 配置的默认模型，不调用切换接口时保持原有行为
         this.currentModelKey = null;
 
-        // 初始化基于文件的对话记忆（切换模型时复用同一个记忆实例，保留历史对话）
-        String fileDir = System.getProperty("user.dir") + "/tmp/chat-memory";
-        this.chatMemory = new FileBasedChatMemory(fileDir);
+        // 原基于文件的短期记忆方案（已注释保留）：
+        // String fileDir = System.getProperty("user.dir") + "/tmp/chat-memory";
+        // this.chatMemory = new FileBasedChatMemory(fileDir);
+        // 新版：短期记忆改为 PostgreSQL 会话存储 + token 预算窗口（切换模型时复用同一个记忆实例，保留历史对话）
+        this.chatMemory = pgChatMemory;
         this.chatClient = buildChatClient(null);
     }
 
@@ -263,7 +287,7 @@ public class LoveApp {
     }
 
     /**
-     * 普通对话（支持可选身份参数 status，身份切换时自动清空旧记忆）
+     * 普通对话（支持可选身份参数 status，身份切换时自动切换到对应身份的记忆分桶）
      */
     public String doChat(String message, String chatId, String status) {
         return doChat(message, chatId, status, DEFAULT_USER_ID);
@@ -273,7 +297,8 @@ public class LoveApp {
      * 普通对话（完整版：带 userId 时启用长期记忆召回与异步抽取）
      */
     public String doChat(String message, String chatId, String status, String userId) {
-        String identityStatus = prepareChatMemory(chatId, status, message, userId);
+        String identityStatus = prepareChatMemory(chatId, status, message);
+        String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
         ChatResponse response = chatClient
@@ -283,7 +308,7 @@ public class LoveApp {
                 // 原 M6 写法（已注释保留）：
                 // .advisors(spec -> spec.param(CHAT_MEMORY_CONVERSATION_ID_KEY, chatId)
                 //         .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10))
-                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, chatId))
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, memoryConversationId))
                 .call()
               //  .entity()
                 .chatResponse();
@@ -307,7 +332,8 @@ public class LoveApp {
      * 情感分析报告（带 userId 时启用长期记忆）
      */
     public LoveReport doChatWithReport(String message, String chatId, String username, String userId) {
-        String identityStatus = prepareChatMemory(chatId, null, message, userId);
+        String identityStatus = prepareChatMemory(chatId, null, message);
+        String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         // 渲染报告模板中的 {username} 变量
         String reportSystemPrompt = new PromptTemplate(reportPromptTemplate)
@@ -323,7 +349,7 @@ public class LoveApp {
                 //         .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10))
 
 
-                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, chatId))
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, memoryConversationId))
                 .call()
                 .entity(LoveReport.class);
         log.info("loveReport: {}", loveReport);
@@ -372,7 +398,7 @@ public class LoveApp {
     }
 
     /**
-     * RAG 对话（支持可选身份参数 status，身份切换时自动清空旧记忆）
+     * RAG 对话（支持可选身份参数 status，身份切换时自动切换到对应身份的记忆分桶）
      */
     public String doChatWithRag(String message, String chatId, String status) {
         return doChatWithRag(message, chatId, status, DEFAULT_USER_ID);
@@ -382,7 +408,8 @@ public class LoveApp {
      * RAG 对话（完整版：带 userId 时启用长期记忆召回与异步抽取）
      */
     public String doChatWithRag(String message, String chatId, String status, String userId) {
-        String identityStatus = prepareChatMemory(chatId, status, message, userId);
+        String identityStatus = prepareChatMemory(chatId, status, message);
+        String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
 
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
@@ -395,7 +422,7 @@ public class LoveApp {
                 // 原 M6 写法（已注释保留）：
                 // .advisors(spec -> spec.param(CHAT_MEMORY_CONVERSATION_ID_KEY, chatId)
                 //         .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10))
-                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, chatId))
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, memoryConversationId))
                 // 开启日志，便于观察效果
                 .advisors(new MyCustomAdvisor())
                 // 应用知识库问答（PGVector 向量库，替代原内存向量库；VectorStore 需包装成 Advisor 才能挂载）
@@ -437,7 +464,7 @@ public class LoveApp {
     }
 
     /**
-     * RAG 对话（带引用标注，支持可选身份参数 status，身份切换时自动清空旧记忆）
+     * RAG 对话（带引用标注，支持可选身份参数 status，身份切换时自动切换到对应身份的记忆分桶）
      */
     public String doChatWithRagCitation(String message, String chatId, String status) {
         return doChatWithRagCitation(message, chatId, status, DEFAULT_USER_ID);
@@ -447,7 +474,8 @@ public class LoveApp {
      * RAG 对话（带引用标注，完整版：带 userId 时启用长期记忆召回与异步抽取）
      */
     public String doChatWithRagCitation(String message, String chatId, String status, String userId) {
-        String identityStatus = prepareChatMemory(chatId, status, message, userId);
+        String identityStatus = prepareChatMemory(chatId, status, message);
+        String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
@@ -456,7 +484,7 @@ public class LoveApp {
                 .prompt()
                 .system(systemWithMemory)
                 .user(rewritterMessage)
-                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, chatId))
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, memoryConversationId))
                 // 开启日志，便于观察效果
                 .advisors(new MyCustomAdvisor())
                 // 带引用标注的 RAG Advisor：基于 PGVector 检索，给资料编号并附来源
@@ -483,7 +511,8 @@ public class LoveApp {
      * 工具对话（带 userId 时启用长期记忆）
      */
     public String doChatWithTools(String message, String chatId, String userId) {
-        String identityStatus = prepareChatMemory(chatId, null, message, userId);
+        String identityStatus = prepareChatMemory(chatId, null, message);
+        String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
         ChatResponse response = chatClient
                 .prompt()
@@ -491,7 +520,7 @@ public class LoveApp {
                 .user(message)
                 // 原 M6 写法（已注释保留）：.param(CHAT_MEMORY_CONVERSATION_ID_KEY, chatId)
                 // 1.0.0 GA 必须使用 ChatMemory.CONVERSATION_ID 作为会话 ID 键，否则会退化为随机 UUID 导致清空逻辑错位
-                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, chatId))
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, memoryConversationId))
                 // 开启日志，便于观察效果
                 .advisors(new MyCustomAdvisor())
                 .toolCallbacks(allTools)
@@ -514,7 +543,8 @@ public class LoveApp {
      * MCP 对话（带 userId 时启用长期记忆）
      */
     public String doChatWithMcp(String message, String chatId, String userId) {
-        String identityStatus = prepareChatMemory(chatId, null, message, userId);
+        String identityStatus = prepareChatMemory(chatId, null, message);
+        String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
         ChatResponse response = chatClient
                 .prompt()
@@ -522,7 +552,7 @@ public class LoveApp {
                 .user(message)
                 // 原 M6 写法（已注释保留）：.param(CHAT_MEMORY_CONVERSATION_ID_KEY, chatId)
                 // 1.0.0 GA 必须使用 ChatMemory.CONVERSATION_ID 作为会话 ID 键，否则会退化为随机 UUID 导致清空逻辑错位
-                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, chatId))
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, memoryConversationId))
                 // 开启日志，便于观察效果
                 .advisors(new MyCustomAdvisor())
                 // 应用地图 MCP 与图片搜索 MCP

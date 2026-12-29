@@ -98,6 +98,32 @@ public class FileBasedChatMemory implements ChatMemory {
     }
 
     /**
+     * 清空某个会话下所有身份分桶的短期记忆（仅手动清空会话时调用）
+     * 同时清理旧版本未分桶的 {chatId}.kryo 文件，避免残留历史被误读
+     *
+     * @param chatId 原始会话 ID（不含身份分桶后缀）
+     */
+    public void clearAllForChat(String chatId) {
+        if (chatId == null || chatId.isBlank()) {
+            return;
+        }
+        // 旧版本未分桶文件
+        clear(chatId);
+        // 新版本按身份分桶的文件：{chatId}__{identity}.kryo
+        String prefix = sanitizeFileName(chatId) + "__";
+        File[] files = new File(BASE_DIR).listFiles(
+                (dir, name) -> name.startsWith(prefix) && name.endsWith(".kryo"));
+        if (files == null || files.length == 0) {
+            log.info("会话 [{}] 无身份分桶对话记忆文件，无需清空", chatId);
+            return;
+        }
+        for (File file : files) {
+            boolean deleted = file.delete();
+            log.info("会话 [{}] 清空身份分桶对话记忆文件 [{}]，删除结果: {}", chatId, file.getName(), deleted);
+        }
+    }
+
+    /**
      * 获取或创建对话记录
      * @param conversationId
      * @return
@@ -131,6 +157,14 @@ public class FileBasedChatMemory implements ChatMemory {
     }
 
     private File getConversationFile(String conversationId) {
-        return new File(BASE_DIR, conversationId + ".kryo");
+        return new File(BASE_DIR, sanitizeFileName(conversationId) + ".kryo");
+    }
+
+    /**
+     * 将 conversationId 转成合法的文件名：替换 Windows 文件名非法字符（如 : / \ * ? " < > |）
+     * 注意：身份分桶使用 "__" 分隔，不使用 ":"，否则 Windows 下无法创建文件
+     */
+    private static String sanitizeFileName(String conversationId) {
+        return conversationId.replaceAll("[\\\\/:*?\"<>|]", "_");
     }
 }
