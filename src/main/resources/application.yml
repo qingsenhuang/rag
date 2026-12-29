@@ -80,11 +80,13 @@ app:
       qwen-long: qwen-long
   # 短期记忆与长期记忆配置
   memory:
-    # 短期记忆配置（PostgreSQL chat_memory_message 表 + token 预算窗口）
+    # 短期记忆配置（PostgreSQL chat_memory_message 表 + 轮数上限 + token 预算窗口）
     short-term:
+      # 每个会话最多保留的对话轮数（1 轮 ≈ user + assistant 2 条消息），写入时自动清理超出的最旧消息
+      max-rounds: 20
       # 每次对话最多注入的历史消息 token 预算
       # 按字符近似估算：中文等 CJK 字符约 1 字 ≈ 1 token，其他字符约 4 字符 ≈ 1 token
-      max-tokens: 2000
+      max-tokens: 4000
     # 长期记忆配置（PostgreSQL user_long_memory 表）
     long-term:
       # 是否启用长期记忆召回与抽取

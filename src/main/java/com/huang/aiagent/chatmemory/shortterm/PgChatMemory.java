@@ -20,7 +20,8 @@ import java.util.Objects;
 
 /**
  * 基于 PostgreSQL 的短期对话记忆（替代原 FileBasedChatMemory 文件方案）：
- * 按 conversationId（chatId__身份）分桶存储原始消息，读取时按 token 预算截取最近的消息窗口。
+ * 按 conversationId（chatId__身份）分桶存储原始消息；
+ * 每个会话写入时自动清理超出轮数上限的最旧消息，读取时按时间顺序返回并按 token 预算截断。
  */
 @Component
 @Slf4j
@@ -29,6 +30,8 @@ public class PgChatMemory implements ChatMemory {
     private final JdbcTemplate jdbcTemplate;
     // token 预算：每次读取最多注入的历史消息 token 数，避免旧历史无限增长
     private final int maxTokens;
+    // 每个会话最多保留的消息条数（按轮数换算，1 轮 ≈ user + assistant 2 条消息）
+    private final int maxMessages;
 
     // Kryo 非线程安全，使用 ThreadLocal 为每个线程维护独立实例
     private static final ThreadLocal<Kryo> KRYO = ThreadLocal.withInitial(() -> {
@@ -39,9 +42,11 @@ public class PgChatMemory implements ChatMemory {
     });
 
     public PgChatMemory(JdbcTemplate jdbcTemplate,
-                        @Value("${app.memory.short-term.max-tokens:2000}") int maxTokens) {
+                        @Value("${app.memory.short-term.max-tokens:4000}") int maxTokens,
+                        @Value("${app.memory.short-term.max-rounds:25}") int maxRounds) {
         this.jdbcTemplate = jdbcTemplate;
         this.maxTokens = maxTokens;
+        this.maxMessages = Math.max(1, maxRounds * 2);
     }
 
     // 短期记忆消息表 chat_memory_message 改为手动建表，不再在应用启动时自动创建（SQL 见交付说明）
@@ -67,6 +72,28 @@ public class PgChatMemory implements ChatMemory {
         }
         jdbcTemplate.batchUpdate(sql, args);
         log.info("会话 [{}] 写入 {} 条消息到 PostgreSQL 短期记忆", conversationId, messages.size());
+        // 写入后立即清理超出轮数上限的最旧消息，无需额外定时任务
+        pruneOldMessages(conversationId);
+    }
+
+    /**
+     * 清理指定会话超出轮数上限的最旧消息，仅保留最近 maxMessages 条
+     */
+    private void pruneOldMessages(String conversationId) {
+        String pruneSql = """
+                DELETE FROM chat_memory_message
+                WHERE conversation_id = ?
+                  AND id < (
+                      SELECT id FROM chat_memory_message
+                      WHERE conversation_id = ?
+                      ORDER BY id DESC
+                      OFFSET ? LIMIT 1
+                  )
+                """;
+        int deleted = jdbcTemplate.update(pruneSql, conversationId, conversationId, maxMessages);
+        if (deleted > 0) {
+            log.info("会话 [{}] 超出最近 {} 条消息上限，清理最旧 {} 条消息", conversationId, maxMessages, deleted);
+        }
     }
 
     /**
@@ -87,6 +114,10 @@ public class PgChatMemory implements ChatMemory {
         if (allMessages.isEmpty()) {
             log.info("会话 [{}] 读取短期记忆 0 条", conversationId);
             return List.of();
+        }
+        // 读取时再按条数上限兜底截取，防止历史数据或异常写入超过上限
+        if (allMessages.size() > maxMessages) {
+            allMessages = allMessages.subList(allMessages.size() - maxMessages, allMessages.size());
         }
         return trimToTokenBudget(conversationId, allMessages);
     }
@@ -117,7 +148,8 @@ public class PgChatMemory implements ChatMemory {
     }
 
     /**
-     * 按 token 预算从最新消息向前截取窗口；即使最新一条超预算也保留，避免当前上下文完全丢失
+     * 按 token 预算从最新消息向前截取窗口（超出预算的更早消息不再注入本次上下文）；
+     * 即使最新一条超预算也保留，避免当前上下文完全丢失
      */
     private List<Message> trimToTokenBudget(String conversationId, List<Message> allMessages) {
         int totalTokens = 0;
