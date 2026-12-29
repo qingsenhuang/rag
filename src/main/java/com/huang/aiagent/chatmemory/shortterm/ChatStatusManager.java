@@ -5,9 +5,16 @@ import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -30,15 +37,23 @@ public class ChatStatusManager {
     private static final String DEFAULT_STATUS_FILE_PATH = System.getProperty("user.dir") + "/tmp/chat-memory/chat-status.json";
     private final String statusFilePath;
 
-    public ChatStatusManager() {
-        this(DEFAULT_STATUS_FILE_PATH);
+    // 身份分类专用 ChatClient：仅用于把用户消息轻量分类为 单身/恋爱/已婚/未知
+    private final ChatClient classifyChatClient;
+    private final String classifyPromptTemplate;
+
+    @Autowired
+    public ChatStatusManager(ChatModel dashscopeChatModel,
+                             @Value("classpath:prompts/identity-classify.st") Resource classifyPromptResource) {
+        this(DEFAULT_STATUS_FILE_PATH, dashscopeChatModel, classifyPromptResource);
     }
 
     /**
-     * 供单元测试指定独立的状态文件路径，避免测试写入真实的运行数据文件
+     * 供单元测试指定独立的状态文件路径与 mock ChatModel，避免测试写入真实的运行数据文件
      */
-    ChatStatusManager(String statusFilePath) {
+    ChatStatusManager(String statusFilePath, ChatModel dashscopeChatModel, Resource classifyPromptResource) {
         this.statusFilePath = statusFilePath;
+        this.classifyChatClient = ChatClient.builder(dashscopeChatModel).build();
+        this.classifyPromptTemplate = readClassifyPrompt(classifyPromptResource);
     }
 
     /**
@@ -79,10 +94,10 @@ public class ChatStatusManager {
     }
 
     /**
-     * 解析本次请求的身份状态：优先使用接口传入的 status，未传时按提问关键词推断
+     * 解析本次请求的身份状态：优先使用接口传入的 status，未传时调用模型做轻量分类
      *
      * @param status  接口传入的可选身份（单身/恋爱/已婚，也兼容 single/love/married）
-     * @param message 用户本次提问，用于未传 status 时做关键词推断
+     * @param message 用户本次提问，用于未传 status 时做身份分类
      * @return 归一化后的身份状态；无法识别时返回 null
      */
     public String resolveStatus(String status, String message) {
@@ -92,15 +107,15 @@ public class ChatStatusManager {
             return normalized;
         }
         if (status != null && !status.isBlank()) {
-            log.info("身份状态解析：接口传入 status=[{}] 无法识别，降级按提问关键词推断", status);
+            log.info("身份状态解析：接口传入 status=[{}] 无法识别，降级按模型分类推断", status);
         }
-        String inferred = inferStatusFromMessage(message);
-        if (inferred == null) {
-            log.info("身份状态解析：接口未传/无法识别 status，且提问关键词未命中任何身份，返回 null 交由调用方兜底");
+        String classified = classifyStatusByModel(message);
+        if (classified == null) {
+            log.info("身份状态解析：接口未传/无法识别 status，且模型未分类出明确身份，返回 null 交由调用方兜底");
         } else {
-            log.info("身份状态解析：接口未传 status，按提问关键词推断 -> [{}]", inferred);
+            log.info("身份状态解析：接口未传 status，按模型分类推断 -> [{}]", classified);
         }
-        return inferred;
+        return classified;
     }
 
     /**
@@ -168,27 +183,73 @@ public class ChatStatusManager {
     }
 
     /**
-     * 按关键词从提问中推断身份：已婚优先于单身，单身优先于恋爱，
-     * 避免“恋爱对象”等词把已婚/单身用户误判为恋爱状态
+     * 调用模型对用户消息做轻量身份分类，返回 单身/恋爱/已婚/未知
+     * 分类失败或返回未知时返回 null，由调用方沿用会话已有身份兜底，不影响主对话
      */
-    private String inferStatusFromMessage(String message) {
+    private String classifyStatusByModel(String message) {
         if (message == null || message.isBlank()) {
             return null;
         }
-        if (message.contains("已婚") || message.contains("结婚") || message.contains("婚后")
-                || message.contains("老公") || message.contains("老婆")
-                || message.contains("婚姻") || message.contains("配偶")) {
+        try {
+            String prompt = classifyPromptTemplate.replace("{message}", message);
+            String rawResult = classifyChatClient.prompt().user(prompt).call().content();
+            String classified = parseClassifyResult(rawResult);
+            log.info("身份状态解析：模型分类原始返回=[{}]，解析结果=[{}]", rawResult, classified);
+            return classified;
+        } catch (Exception e) {
+            log.error("身份状态解析：模型分类失败，降级为未识别: {}", e.getMessage(), e);
+            return null;
+        }
+    }
+
+    /**
+     * 解析模型分类结果：优先兼容模型只输出标签的情况，也兼容偶尔带少量说明文字
+     */
+    private String parseClassifyResult(String rawResult) {
+        if (rawResult == null || rawResult.isBlank()) {
+            return null;
+        }
+        String text = rawResult.trim();
+        // 已婚优先判断，避免模型解释文字里同时出现“对象/恋爱”等词造成误判
+        if (text.contains(STATUS_MARRIED)) {
             return STATUS_MARRIED;
         }
-        if (message.contains("单身") || message.contains("相亲") || message.contains("脱单")) {
+        if (text.contains(STATUS_SINGLE)) {
             return STATUS_SINGLE;
         }
-        if (message.contains("恋爱") || message.contains("对象")
-                || message.contains("男朋友") || message.contains("女朋友")
-                || message.contains("恋人") || message.contains("另一半")
-                || message.contains("情侣")) {
+        if (text.contains(STATUS_LOVING)) {
             return STATUS_LOVING;
         }
         return null;
     }
+
+    private static String readClassifyPrompt(Resource resource) {
+        try {
+            return resource.getContentAsString(StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException("加载身份分类 Prompt 失败: " + resource.getDescription(), e);
+        }
+    }
+
+    // 原关键词推断方案（已注释保留，存在“老婆/对象”语义重叠导致误判的问题，现改为模型轻量分类）：
+    // private String inferStatusFromMessage(String message) {
+    //     if (message == null || message.isBlank()) {
+    //         return null;
+    //     }
+    //     if (message.contains("已婚") || message.contains("结婚") || message.contains("婚后")
+    //             || message.contains("老公") || message.contains("老婆")
+    //             || message.contains("婚姻") || message.contains("配偶")) {
+    //         return STATUS_MARRIED;
+    //     }
+    //     if (message.contains("单身") || message.contains("相亲") || message.contains("脱单")) {
+    //         return STATUS_SINGLE;
+    //     }
+    //     if (message.contains("恋爱") || message.contains("对象")
+    //             || message.contains("男朋友") || message.contains("女朋友")
+    //             || message.contains("恋人") || message.contains("另一半")
+    //             || message.contains("情侣")) {
+    //         return STATUS_LOVING;
+    //     }
+    //     return null;
+    // }
 }
