@@ -37,8 +37,8 @@ public class AiController {
      */
     @GetMapping("/manus/chat")
     public SseEmitter doChatWithManus(String message) {
-        Manus yuManus = new Manus(allTools, dashscopeChatModel);
-        return yuManus.runStream(message);
+        Manus Manus = new Manus(allTools, dashscopeChatModel);
+        return Manus.runStream(message);
     }
 
 
@@ -51,18 +51,19 @@ public class AiController {
 
     }
 
-    // 流式对话
-//    @GetMapping(value = "/love_app/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-//    public Flux<String> doChatWithLoveAppSSE(String message, String chatId) {
-//        return loveApp.doChatByStream(message, chatId);
-//    }
-    @GetMapping(value = "/love_app/chat/sse")
-    public Flux<ServerSentEvent<String>> doChatWithLoveAppSSE(String message, String chatId) {
-        return loveApp.doChatByStream(message, chatId)
-                .map(chunk -> ServerSentEvent.<String>builder()
-                        .data(chunk)
-                        .build());
-    }
+//    流式对话·
+   @GetMapping(value = "/love_app/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+   public Flux<String> doChatWithLoveAppSSE(String message, String chatId) {
+       return loveApp.doChatByStream(message, chatId);
+   }
+
+    // @GetMapping(value = "/love_app/chat/sse")
+    // public Flux<ServerSentEvent<String>> doChatWithLoveAppSSE(String message, String chatId) {
+    //     return loveApp.doChatByStream(message, chatId)
+    //             .map(chunk -> ServerSentEvent.<String>builder()
+    //                     .data(chunk)
+    //                     .build());
+    // }
     // 流式对话-Emitter
     @GetMapping("/love_app/chat/sse/emitter")
     public SseEmitter doChatWithLoveAppSseEmitter(String message, String chatId) {
