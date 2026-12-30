@@ -28,6 +28,8 @@ public class ToolRegistration {
         ResourceDownloadTool resourceDownloadTool = new ResourceDownloadTool();
         TerminalOperationTool terminalOperationTool = new TerminalOperationTool();
         PDFGenerationTool pdfGenerationTool = new PDFGenerationTool();
+        // 终止工具：Manus 智能体完成任务后调用它结束循环
+        TerminateTool terminateTool = new TerminateTool();
         // 邮件工具 EmailTool 已废弃，暂不注册
         // 注册所有工具,from 方法返回 ToolCallbacks 实例
         return ToolCallbacks.from(
@@ -37,7 +39,8 @@ public class ToolRegistration {
             resourceDownloadTool,
             terminalOperationTool,
             pdfGenerationTool,
-            timeTool
+            timeTool,
+            terminateTool
         );
     }
 }
