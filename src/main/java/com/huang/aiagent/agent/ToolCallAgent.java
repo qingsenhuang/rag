@@ -103,9 +103,17 @@ public class ToolCallAgent extends ReActAgent {
             if (toolCallList.isEmpty()) {
                 // 只有不调用工具时，才记录助手消息；模型已给出最终回答，结束本轮任务
                 getMessageList().add(assistantMessage);
+                // 记录最终回答，供流式输出与历史持久化使用
+                setLastAnswer(result);
                 setState(AgentState.FINISHED);
                 return false;
             } else {
+                // 模型直接调用 terminate 结束任务时，若同时给出了最终回答文本，也保留下来用于流式输出
+                boolean terminateRequested = toolCallList.stream()
+                        .anyMatch(toolCall -> TERMINATE_TOOL_NAME.equals(toolCall.name()));
+                if (terminateRequested && result != null && !result.isBlank()) {
+                    setLastAnswer(result);
+                }
                 // 需要调用工具时，无需记录助手消息，因为调用工具时会自动记录
                 return true;
             }

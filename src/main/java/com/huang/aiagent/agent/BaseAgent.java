@@ -9,6 +9,7 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -42,6 +43,20 @@ public abstract class BaseAgent {
   
     // Memory（需要自主维护会话上下文）  
     private List<Message> messageList = new ArrayList<>();
+
+    // 无工具调用时模型返回的最终回答
+    private String lastAnswer;
+
+    /**
+     * 流式输出监听器：用于外部监听事件与结束（如历史会话持久化）
+     */
+    public interface StreamListener {
+        default void onEvent(String event) {
+        }
+
+        default void onFinish(String finalAnswer, String fullOutput, boolean success, String error) {
+        }
+    }
   
     /**  
      * 运行代理  
@@ -116,25 +131,35 @@ public abstract class BaseAgent {
      * @return SseEmitter实例
      */
     public SseEmitter runStream(String userPrompt) {
+        return runStream(userPrompt, null);
+    }
+
+    public SseEmitter runStream(String userPrompt, StreamListener listener) {
         // 创建SseEmitter，设置较长的超时时间
         SseEmitter emitter = new SseEmitter(300000L); // 5分钟超时
+        StringBuilder output = new StringBuilder();
 
         // 使用线程异步处理，避免阻塞主线程
         CompletableFuture.runAsync(() -> {
             try {
                 if (this.state != AgentState.IDLE) {
-                    emitter.send("错误：无法从状态运行代理: " + this.state);
+                    String err = "错误：无法从状态运行代理: " + this.state;
+                    sendEvent(emitter, output, listener, err);
+                    notifyFinish(listener, lastAnswer, output.toString(), false, err);
                     emitter.complete();
                     return;
                 }
                 if (StrUtil.isBlank(userPrompt)) {
-                    emitter.send("错误：不能使用空提示词运行代理");
+                    String err = "错误：不能使用空提示词运行代理";
+                    sendEvent(emitter, output, listener, err);
+                    notifyFinish(listener, lastAnswer, output.toString(), false, err);
                     emitter.complete();
                     return;
                 }
 
                 // 更改状态
                 state = AgentState.RUNNING;
+                lastAnswer = null;
                 // 记录消息上下文
                 messageList.add(new UserMessage(userPrompt));
 
@@ -149,22 +174,30 @@ public abstract class BaseAgent {
                         String result = "Step " + stepNumber + ": " + stepResult;
 
                         // 发送每一步的结果
-                        emitter.send(result);
+                        sendEvent(emitter, output, listener, result);
+                    }
+                    // 无工具调用时模型给出的最终回答单独发送，避免只输出“思考完成 - 无需行动”
+                    if (state == AgentState.FINISHED && StrUtil.isNotBlank(lastAnswer)) {
+                        sendEvent(emitter, output, listener, lastAnswer);
                     }
                     // 检查是否超出步骤限制
-                    if (currentStep >= maxSteps) {
+                    if (currentStep >= maxSteps && state != AgentState.FINISHED) {
                         state = AgentState.FINISHED;
-                        emitter.send("执行结束: 达到最大步骤 (" + maxSteps + ")");
+                        sendEvent(emitter, output, listener, "执行结束: 达到最大步骤 (" + maxSteps + ")");
                     }
+                    // 先回调持久化，再结束 SSE，避免前端流结束后立即刷新列表查不到记录
+                    notifyFinish(listener, lastAnswer, output.toString(), true, null);
                     // 正常完成
                     emitter.complete();
                 } catch (Exception e) {
                     state = AgentState.ERROR;
                     log.error("执行智能体失败", e);
                     try {
-                        emitter.send("执行错误: " + e.getMessage());
+                        sendEvent(emitter, output, listener, "执行错误: " + e.getMessage());
+                        notifyFinish(listener, lastAnswer, output.toString(), false, e.getMessage());
                         emitter.complete();
                     } catch (Exception ex) {
+                        notifyFinish(listener, lastAnswer, output.toString(), false, e.getMessage());
                         emitter.completeWithError(ex);
                     }
                 } finally {
@@ -173,6 +206,7 @@ public abstract class BaseAgent {
                 }
             } catch (Exception e) {
                 emitter.completeWithError(e);
+                notifyFinish(listener, lastAnswer, output.toString(), false, e.getMessage());
             }
         });
 
@@ -192,6 +226,32 @@ public abstract class BaseAgent {
         });
 
         return emitter;
+    }
+
+    private void sendEvent(SseEmitter emitter, StringBuilder output, StreamListener listener, String event) throws IOException {
+        if (event == null) {
+            return;
+        }
+        if (output.length() > 0) {
+            output.append("\n\n");
+        }
+        output.append(event);
+        emitter.send(event);
+        if (listener != null) {
+            listener.onEvent(event);
+        }
+    }
+
+    private void notifyFinish(StreamListener listener, String finalAnswer, String fullOutput,
+                              boolean success, String error) {
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onFinish(finalAnswer, fullOutput, success, error);
+        } catch (Exception e) {
+            log.error("智能体流结束回调执行失败", e);
+        }
     }
 
 

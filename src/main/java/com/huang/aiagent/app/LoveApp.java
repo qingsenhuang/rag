@@ -9,6 +9,7 @@ import com.huang.aiagent.chatmemory.shortterm.ChatStatusManager;
 // 旧版基于文件的短期记忆方案（已注释保留）：
 // import com.huang.aiagent.chatmemory.shortterm.FileBasedChatMemory;
 import com.huang.aiagent.chatmemory.shortterm.PgChatMemory;
+import com.huang.aiagent.conversation.ConversationService;
 import com.huang.aiagent.llm.ChatClientRegistry;
 import com.huang.aiagent.rag.LoveAppRagCustomAdvisorFactory;
 import com.huang.aiagent.rag.PgVectorStoreConfig;
@@ -31,11 +32,13 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 // 旧版异步写入直接使用 CompletableFuture（已注释保留，现改为 PG 任务表 + 定时 Worker）：
 // import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -88,6 +91,10 @@ public class LoveApp {
     // 长期记忆抽取任务表：对话结束后同步入队，由后台 Worker 异步消费并支持失败重试
     @jakarta.annotation.Resource
     private MemoryExtractTaskRepository memoryExtractTaskRepository;
+
+    // 历史会话持久化：把每轮用户/助手消息写入 PostgreSQL，供前端侧边栏查询与切换
+    @jakarta.annotation.Resource
+    private ConversationService conversationService;
 
     /**
      * 对话前准备记忆：
@@ -302,6 +309,7 @@ public class LoveApp {
         String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
+        conversationService.recordUserMessage(chatId, "love", userId, message);
         ChatResponse response = chatClient
                 .prompt()
                 .system(systemWithMemory)
@@ -316,6 +324,7 @@ public class LoveApp {
         String content = response.getResult().getOutput().getText();
         log.info("content: {}", content);
         rememberLongTermMemoryAsync(userId, identityStatus, chatId, message, content);
+        conversationService.recordAssistantMessage(chatId, content, "done");
         return content;
     }
 
@@ -340,6 +349,7 @@ public class LoveApp {
         String reportSystemPrompt = new PromptTemplate(reportPromptTemplate)
                 .render(Map.of("username", username));
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
+        conversationService.recordUserMessage(chatId, "love", userId, message);
         LoveReport loveReport = chatClient
                 .prompt()
                 .system(systemWithMemory + reportSystemPrompt)
@@ -355,6 +365,7 @@ public class LoveApp {
                 .entity(LoveReport.class);
         log.info("loveReport: {}", loveReport);
         rememberLongTermMemoryAsync(userId, identityStatus, chatId, message, String.valueOf(loveReport));
+        conversationService.recordAssistantMessage(chatId, String.valueOf(loveReport), "done");
         return loveReport;
     }
 
@@ -415,6 +426,7 @@ public class LoveApp {
 
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
+        conversationService.recordUserMessage(chatId, "love", userId, message);
 
         ChatResponse chatResponse = chatClient
                .prompt()
@@ -451,6 +463,7 @@ public class LoveApp {
         String content = chatResponse.getResult().getOutput().getText();
         log.info("doChatWithRag content: {}", content);
         rememberLongTermMemoryAsync(userId, identityStatus, chatId, message, content);
+        conversationService.recordAssistantMessage(chatId, content, "done");
         return content;
     }
 
@@ -480,6 +493,7 @@ public class LoveApp {
         log.info("【本次调用模型】modelName: {}", getCurrentModelName());
         String rewritterMessage = queryRewriter.doQueryRewrite(message);
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
+        conversationService.recordUserMessage(chatId, "love", userId, message);
 
         ChatResponse chatResponse = chatClient
                 .prompt()
@@ -495,6 +509,7 @@ public class LoveApp {
         String content = chatResponse.getResult().getOutput().getText();
         log.info("doChatWithRagCitation content: {}", content);
         rememberLongTermMemoryAsync(userId, identityStatus, chatId, message, content);
+        conversationService.recordAssistantMessage(chatId, content, "done");
         return content;
     }
 
@@ -515,6 +530,7 @@ public class LoveApp {
         String identityStatus = prepareChatMemory(chatId, null, message);
         String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
+        conversationService.recordUserMessage(chatId, "tools", userId, message);
         ChatResponse response = chatClient
                 .prompt()
                 .system(systemWithMemory)
@@ -530,6 +546,7 @@ public class LoveApp {
         String content = response.getResult().getOutput().getText();
         log.info("content: {}", content);
         rememberLongTermMemoryAsync(userId, identityStatus, chatId, message, content);
+        conversationService.recordAssistantMessage(chatId, content, "done");
         return content;
     }
 
@@ -547,6 +564,7 @@ public class LoveApp {
         String identityStatus = prepareChatMemory(chatId, null, message);
         String memoryConversationId = buildMemoryConversationId(chatId, identityStatus);
         String systemWithMemory = buildSystemPromptWithLongTermMemory(userId, identityStatus, message);
+        conversationService.recordUserMessage(chatId, "love", userId, message);
         ChatResponse response = chatClient
                 .prompt()
                 .system(systemWithMemory)
@@ -563,20 +581,40 @@ public class LoveApp {
         String content = response.getResult().getOutput().getText();
         log.info("content: {}", content);
         rememberLongTermMemoryAsync(userId, identityStatus, chatId, message, content);
+        conversationService.recordAssistantMessage(chatId, content, "done");
         return content;
     }
 
     /**
-     * 流式对话
+     * 流式对话（按 chatId 复用短期记忆分桶，并把用户/助手消息持久化到历史会话表）
      */
-       public Flux<String> doChatByStream(String message, String chatId) {
+    public Flux<String> doChatByStream(String message, String chatId) {
+        String effectiveChatId = chatId == null || chatId.isBlank() ? "default" : chatId.trim();
+        // 复用该会话已记录的身份分桶，保证从其他模式切回或刷新后继续同一上下文
+        String identityStatus = chatStatusManager.getStatus(effectiveChatId);
+        String memoryConversationId = buildMemoryConversationId(effectiveChatId, identityStatus);
+        conversationService.recordUserMessage(effectiveChatId, "love", DEFAULT_USER_ID, message);
+        StringBuilder fullContent = new StringBuilder();
+        AtomicReference<String> status = new AtomicReference<>("done");
         return chatClient
                 .prompt()
                 .user(message)
-                .advisors(spec -> spec.param(CHAT_MEMORY_CONVERSATION_ID_KEY, chatId)
+                .advisors(spec -> spec.param(ChatMemory.CONVERSATION_ID, memoryConversationId)
                         .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10))
                 .stream()
-                .content();
+                .content()
+                .doOnNext(fullContent::append)
+                .doOnError(error -> status.set("error"))
+                .doFinally(signalType -> {
+                    if (signalType == SignalType.CANCEL) {
+                        status.set("stopped");
+                    }
+                    String content = fullContent.toString();
+                    // 用户主动中止且尚未产生任何内容时，不写入空助手消息
+                    if (!content.isEmpty() || !"stopped".equals(status.get())) {
+                        conversationService.recordAssistantMessage(effectiveChatId, content, status.get());
+                    }
+                });
     }
 
 
